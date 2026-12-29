@@ -5,61 +5,49 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AudioFile
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.LibraryMusic
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Radio
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material.icons.sharp.Close
+import androidx.compose.material.icons.sharp.Favorite
+import androidx.compose.material.icons.sharp.FavoriteBorder
+import androidx.compose.material.icons.sharp.Pause
+import androidx.compose.material.icons.sharp.PlayArrow
+import androidx.compose.material.icons.sharp.Refresh
+import androidx.compose.material.icons.sharp.SkipNext
+import androidx.compose.material.icons.sharp.SkipPrevious
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -69,6 +57,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,15 +68,24 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.armin.music.data.backup.TasteBackupManager
 import com.armin.music.data.db.TrackEntity
+import com.armin.music.engine.QueueMode
 import com.armin.music.playback.PlaybackState
 import com.armin.music.ui.debug.SettingsDebugScreen
 import com.armin.music.ui.player.NowPlayingSheetContent
 import com.armin.music.ui.player.formatPlaybackDuration
+import com.armin.music.ui.theme.ArminBrandMark
+import com.armin.music.ui.theme.ArminColors
+import com.armin.music.ui.theme.ArminStamp
+import com.armin.music.ui.theme.EditorialSectionHeader
+import com.armin.music.ui.theme.FlatConsoleButton
+import com.armin.music.ui.theme.TerminalPromptLine
+import com.armin.music.ui.theme.UnderlineTabBar
+import java.util.Locale
 
 private enum class ArminTab(val label: String) {
-    HOME("Home"),
+    DISCOVER("Discover"),
     LIBRARY("Library"),
-    SETTINGS("Settings"),
+    ENGINE("Engine"),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -110,7 +110,7 @@ fun LibraryScreen(
                 PackageManager.PERMISSION_GRANTED,
         )
     }
-    var selectedTab by rememberSaveable { mutableStateOf(ArminTab.HOME) }
+    var selectedTab by rememberSaveable { mutableStateOf(ArminTab.DISCOVER) }
     var showNowPlayingSheet by remember { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -156,84 +156,65 @@ fun LibraryScreen(
     }
 
     Scaffold(
+        containerColor = ArminColors.BgCanvas,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("Armin", style = MaterialTheme.typography.titleLarge)
-                        Text(
-                            text = "${uiState.allTracks.size} local tracks • ${uiState.currentTimeBucket.displayName}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                },
-                actions = {
-                    if (hasAudioPermission) {
-                        IconButton(
-                            onClick = { viewModel.scanLibrary() },
-                            enabled = !uiState.isScanning,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = "Rescan library",
-                            )
-                        }
-                    }
-                },
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(ArminColors.BgCanvas)
+                    .statusBarsPadding(),
+            ) {
+                EditorialHeader(
+                    trackCount = uiState.allTracks.size,
+                    timeBucketLabel = uiState.currentTimeBucket.displayName,
+                    isScanning = uiState.isScanning,
+                    canRescan = hasAudioPermission,
+                    onRescan = viewModel::scanLibrary,
+                )
+                UnderlineTabBar(
+                    tabs = ArminTab.entries,
+                    selectedTab = selectedTab,
+                    labelOf = { it.label },
+                    onSelect = { selectedTab = it },
+                )
+                if (uiState.isScanning) {
+                    LinearProgressIndicator(
+                        color = ArminColors.AccentPrimary,
+                        trackColor = ArminColors.BorderSubtle,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp),
+                    )
+                }
+            }
         },
         bottomBar = {
-            Column {
-                if (uiState.playback.currentTrackId != null) {
-                    MiniPlayerBar(
-                        playback = uiState.playback,
-                        onTogglePlayPause = viewModel::togglePlayPause,
-                        onSkipPrevious = viewModel::skipPrevious,
-                        onSkipNext = viewModel::skipNext,
-                        onClick = { showNowPlayingSheet = true },
-                    )
-                }
-                NavigationBar {
-                    NavigationBarItem(
-                        selected = selectedTab == ArminTab.HOME,
-                        onClick = { selectedTab = ArminTab.HOME },
-                        icon = { Icon(Icons.Rounded.Home, contentDescription = null) },
-                        label = { Text(ArminTab.HOME.label) },
-                    )
-                    NavigationBarItem(
-                        selected = selectedTab == ArminTab.LIBRARY,
-                        onClick = { selectedTab = ArminTab.LIBRARY },
-                        icon = { Icon(Icons.Rounded.LibraryMusic, contentDescription = null) },
-                        label = { Text(ArminTab.LIBRARY.label) },
-                    )
-                    NavigationBarItem(
-                        selected = selectedTab == ArminTab.SETTINGS,
-                        onClick = { selectedTab = ArminTab.SETTINGS },
-                        icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
-                        label = { Text(ArminTab.SETTINGS.label) },
-                    )
-                }
+            if (uiState.playback.currentTrackId != null) {
+                MiniPlayerDock(
+                    playback = uiState.playback,
+                    onTogglePlayPause = viewModel::togglePlayPause,
+                    onSkipPrevious = viewModel::skipPrevious,
+                    onSkipNext = viewModel::skipNext,
+                    onClick = { showNowPlayingSheet = true },
+                )
             }
         },
     ) { innerPadding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
+                .background(ArminColors.BgCanvas)
                 .padding(innerPadding),
         ) {
-            if (uiState.isScanning) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            }
-
-            if (!hasAudioPermission && selectedTab != ArminTab.SETTINGS) {
+            if (!hasAudioPermission && selectedTab != ArminTab.ENGINE) {
                 PermissionRationale(
                     onGrantClick = ::requestPermissions,
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
                 when (selectedTab) {
-                    ArminTab.HOME -> HomeDiscoverContent(
+                    ArminTab.DISCOVER -> HomeDiscoverContent(
                         uiState = uiState,
                         onStartRadio = { viewModel.startRadio() },
                         onStartMoodMix = { viewModel.startMoodMix() },
@@ -251,7 +232,7 @@ fun LibraryScreen(
                         onRescan = viewModel::scanLibrary,
                     )
 
-                    ArminTab.SETTINGS -> SettingsDebugScreen(
+                    ArminTab.ENGINE -> SettingsDebugScreen(
                         metrics = uiState.debugMetrics,
                         statusMessage = uiState.backupStatus,
                         onExportBackup = {
@@ -271,8 +252,29 @@ fun LibraryScreen(
         val currentTrack = uiState.allTracks.firstOrNull {
             it.id == uiState.playback.currentTrackId
         }
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { showNowPlayingSheet = false },
+            sheetState = sheetState,
+            shape = RectangleShape,
+            containerColor = ArminColors.BgCanvas,
+            contentColor = ArminColors.TextPrimary,
+            scrimColor = ArminColors.BgRoot.copy(alpha = 0.85f),
+            dragHandle = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp, bottom = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(40.dp)
+                            .height(2.dp)
+                            .background(ArminColors.BorderStrong),
+                    )
+                }
+            },
         ) {
             NowPlayingSheetContent(
                 playback = uiState.playback,
@@ -285,6 +287,69 @@ fun LibraryScreen(
                 onSkipNext = viewModel::skipNext,
                 onSeekTo = viewModel::seekTo,
             )
+        }
+    }
+}
+
+@Composable
+private fun EditorialHeader(
+    trackCount: Int,
+    timeBucketLabel: String,
+    isScanning: Boolean,
+    canRescan: Boolean,
+    onRescan: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ArminBrandMark()
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                text = "ARMIN",
+                style = MaterialTheme.typography.displaySmall,
+                color = ArminColors.AccentPrimary,
+            )
+        }
+
+        // Floating minimal utility readout
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "${trackCount}t",
+                style = MaterialTheme.typography.labelMedium,
+                color = ArminColors.TextSand,
+            )
+            Text(
+                text = " · ${timeBucketLabel.lowercase()}",
+                style = MaterialTheme.typography.labelMedium,
+                color = ArminColors.TextMuted,
+            )
+            if (canRescan) {
+                Spacer(modifier = Modifier.width(12.dp))
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(14.dp)
+                        .background(ArminColors.BorderSubtle),
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                IconButton(
+                    onClick = onRescan,
+                    enabled = !isScanning,
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Sharp.Refresh,
+                        contentDescription = "Rescan library",
+                        tint = if (isScanning) ArminColors.AccentPrimary else ArminColors.TextMuted,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -309,126 +374,63 @@ private fun HomeDiscoverContent(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(28.dp),
     ) {
+        // Left-aligned editorial lead + dual flat console triggers
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable(onClick = onStartRadio),
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.Radio,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = "Smart Radio",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "Seeded from your current track & session taste",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
-                        )
-                    }
+                    ArminStamp(text = "OFFLINE ENGINE")
+                    Text(
+                        text = "on-device acoustic taste",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ArminColors.TextSecondary,
+                    )
                 }
 
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable(onClick = onStartMoodMix),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = "${uiState.currentTimeBucket.displayName} Mix",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "Adaptive mix tuned to your ${uiState.currentTimeBucket.displayName.lowercase()} listening",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
-                        )
-                    }
+                    ModeConsoleTrigger(
+                        tag = "RADIO",
+                        subtitle = "seed from track",
+                        active = uiState.playback.queueMode == QueueMode.RADIO,
+                        onClick = onStartRadio,
+                        modifier = Modifier.weight(1f),
+                    )
+                    ModeConsoleTrigger(
+                        tag = "${uiState.currentTimeBucket.displayName.uppercase()} MIX",
+                        subtitle = "time-bucket taste",
+                        active = uiState.playback.queueMode == QueueMode.MOOD_MIX,
+                        onClick = onStartMoodMix,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
         }
 
         if (uiState.rediscoveredTracks.isNotEmpty()) {
             item {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Rounded.History,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    EditorialSectionHeader(
+                        title = "Rediscovered",
+                        count = String.format(Locale.US, "%02d · 14D+", uiState.rediscoveredTracks.size),
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Rediscovered (14+ days)",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
-
-            item {
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    items(uiState.rediscoveredTracks, key = { it.id }) { track ->
-                        Card(
-                            modifier = Modifier
-                                .width(190.dp)
-                                .clickable { onPlayTrack(track) },
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Text(
-                                    text = track.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = track.artist,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Spacer(modifier = Modifier.height(8.dp))
-                                FilledTonalButton(
-                                    onClick = { onStartTrackRadio(track) },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                ) {
-                                    Text("Radio", style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        items(uiState.rediscoveredTracks, key = { it.id }) { track ->
+                            RediscoveredTile(
+                                track = track,
+                                isCurrent = uiState.playback.currentTrackId == track.id,
+                                onPlay = { onPlayTrack(track) },
+                                onStartRadio = { onStartTrackRadio(track) },
+                            )
                         }
                     }
                 }
@@ -437,24 +439,125 @@ private fun HomeDiscoverContent(
 
         if (uiState.likedTracks.isNotEmpty()) {
             item {
-                Text(
-                    text = "Liked Tracks",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
+                EditorialSectionHeader(
+                    title = "Favorites",
+                    count = String.format(Locale.US, "%02d", uiState.likedTracks.size),
                 )
             }
-            items(uiState.likedTracks.take(10), key = { "liked_${it.id}" }) { track ->
+            itemsIndexed(
+                items = uiState.likedTracks.take(12),
+                key = { _, track -> "liked_${track.id}" },
+            ) { index, track ->
                 val isCurrent = uiState.playback.currentTrackId == track.id
-                TrackRow(
+                EditorialTrackRow(
+                    index = index + 1,
                     track = track,
                     isCurrent = isCurrent,
                     isPlaying = isCurrent && uiState.playback.isPlaying,
                     onClick = { onPlayTrack(track) },
+                    onLongClick = { onStartTrackRadio(track) },
                     onToggleLike = null,
-                    onStartRadio = { onStartTrackRadio(track) },
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun ModeConsoleTrigger(
+    tag: String,
+    subtitle: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val borderColor = if (active) ArminColors.AccentPrimary else ArminColors.BorderSubtle
+    Row(
+        modifier = modifier
+            .background(ArminColors.BgSurface)
+            .border(1.dp, borderColor)
+            .clickable(onClick = onClick)
+            .padding(vertical = 14.dp, horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(2.dp)
+                .height(28.dp)
+                .background(if (active) ArminColors.AccentBright else ArminColors.AccentPrimary),
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Column {
+            Text(
+                text = "▸ $tag",
+                style = MaterialTheme.typography.labelLarge,
+                color = if (active) ArminColors.AccentBright else ArminColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(modifier = Modifier.height(3.dp))
+            Text(
+                text = subtitle.lowercase(),
+                style = MaterialTheme.typography.bodySmall,
+                color = ArminColors.TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun RediscoveredTile(
+    track: TrackEntity,
+    isCurrent: Boolean,
+    onPlay: () -> Unit,
+    onStartRadio: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .width(176.dp)
+            .background(ArminColors.BgSurface)
+            .border(1.dp, if (isCurrent) ArminColors.AccentPrimary else ArminColors.BorderSubtle)
+            .combinedClickable(
+                onClick = onPlay,
+                onLongClick = onStartRadio,
+            )
+            .padding(14.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = if (isCurrent) "▸ NOW" else "14D+",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isCurrent) ArminColors.AccentBright else ArminColors.TextMuted,
+            )
+            Text(
+                text = formatPlaybackDuration(track.durationMs),
+                style = MaterialTheme.typography.labelSmall,
+                color = ArminColors.TextSand,
+            )
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = track.title,
+            style = MaterialTheme.typography.titleSmall,
+            color = ArminColors.TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = track.artist.lowercase(),
+            style = MaterialTheme.typography.bodySmall,
+            color = ArminColors.TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -467,35 +570,88 @@ private fun LibraryListContent(
     onStartTrackRadio: (TrackEntity) -> Unit,
     onRescan: () -> Unit,
 ) {
-    Column(modifier = Modifier.fillMaxSize()) {
-        OutlinedTextField(
-            value = uiState.searchQuery,
-            onValueChange = onSearchQueryChanged,
-            placeholder = { Text("Search title, artist, or album") },
-            leadingIcon = {
-                Icon(Icons.Rounded.Search, contentDescription = null)
-            },
-            trailingIcon = {
-                if (uiState.searchQuery.isNotEmpty()) {
-                    IconButton(onClick = { onSearchQueryChanged("") }) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Clear search")
-                    }
-                }
-            },
-            singleLine = true,
+    var searchFocused by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(top = 16.dp),
+    ) {
+        // Terminal command-style search strip
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 20.dp)
+                .background(ArminColors.BgSurface)
+                .border(
+                    width = 1.dp,
+                    color = if (searchFocused) ArminColors.AccentPrimary else ArminColors.BorderSubtle,
+                )
+                .padding(horizontal = 12.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "▸",
+                style = MaterialTheme.typography.labelLarge,
+                color = ArminColors.AccentPrimary,
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Box(modifier = Modifier.weight(1f)) {
+                if (uiState.searchQuery.isEmpty()) {
+                    Text(
+                        text = "filter title, artist, album...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ArminColors.TextMuted,
+                    )
+                }
+                BasicTextField(
+                    value = uiState.searchQuery,
+                    onValueChange = onSearchQueryChanged,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        color = ArminColors.TextPrimary,
+                    ),
+                    cursorBrush = SolidColor(ArminColors.AccentPrimary),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { searchFocused = it.isFocused },
+                )
+            }
+            if (uiState.searchQuery.isNotEmpty()) {
+                Icon(
+                    imageVector = Icons.Sharp.Close,
+                    contentDescription = "Clear filter",
+                    tint = ArminColors.TextMuted,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clickable { onSearchQueryChanged("") },
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+            }
+            Text(
+                text = String.format(Locale.US, "%02d", uiState.tracks.size),
+                style = MaterialTheme.typography.labelMedium,
+                color = ArminColors.TextSand,
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        TerminalPromptLine(
+            text = "tap track to play · hold to start radio",
+            modifier = Modifier.padding(horizontal = 20.dp),
         )
 
         uiState.scanError?.let { errorMessage ->
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = errorMessage,
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                text = errorMessage.lowercase(),
+                color = ArminColors.AccentBright,
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.padding(horizontal = 20.dp),
             )
         }
+
+        Spacer(modifier = Modifier.height(10.dp))
 
         if (uiState.tracks.isEmpty() && !uiState.isScanning) {
             EmptyLibraryState(
@@ -506,26 +662,116 @@ private fun LibraryListContent(
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 16.dp),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
             ) {
-                items(
+                itemsIndexed(
                     items = uiState.tracks,
-                    key = { it.id },
-                ) { track ->
+                    key = { _, track -> track.id },
+                ) { index, track ->
                     val isCurrent = uiState.playback.currentTrackId == track.id
-                    TrackRow(
+                    EditorialTrackRow(
+                        index = index + 1,
                         track = track,
                         isCurrent = isCurrent,
                         isPlaying = isCurrent && uiState.playback.isPlaying,
                         onClick = { onPlayTrack(track) },
+                        onLongClick = { onStartTrackRadio(track) },
                         onToggleLike = { onToggleLike(track) },
-                        onStartRadio = { onStartTrackRadio(track) },
-                    )
-                    HorizontalDivider(
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
                     )
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun EditorialTrackRow(
+    index: Int,
+    track: TrackEntity,
+    isCurrent: Boolean,
+    isPlaying: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onToggleLike: (() -> Unit)?,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (isCurrent) {
+                    Modifier.background(ArminColors.BgSurface)
+                } else {
+                    Modifier
+                },
+            )
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
+            .padding(vertical = 11.dp, horizontal = if (isCurrent) 8.dp else 0.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // Left index / active playhead marker
+        Box(
+            modifier = Modifier.width(28.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            if (isCurrent) {
+                Text(
+                    text = if (isPlaying) "▸" else "▪",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = ArminColors.AccentPrimary,
+                )
+            } else {
+                Text(
+                    text = String.format(Locale.US, "%02d", index),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ArminColors.TextMuted,
+                )
+            }
+        }
+
+        // Title + concise lowercase artist/album metadata
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = track.title,
+                style = MaterialTheme.typography.titleSmall,
+                color = if (isCurrent) ArminColors.AccentBright else ArminColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = "${track.artist} · ${track.album}".lowercase(),
+                style = MaterialTheme.typography.bodySmall,
+                color = ArminColors.TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        Spacer(modifier = Modifier.width(10.dp))
+
+        // Tabular duration in warm sand
+        Text(
+            text = formatPlaybackDuration(track.durationMs),
+            style = MaterialTheme.typography.labelSmall,
+            color = ArminColors.TextSand,
+        )
+
+        if (onToggleLike != null) {
+            Spacer(modifier = Modifier.width(6.dp))
+            IconButton(
+                onClick = onToggleLike,
+                modifier = Modifier.size(32.dp),
+            ) {
+                Icon(
+                    imageVector = if (track.isLiked) Icons.Sharp.Favorite else Icons.Sharp.FavoriteBorder,
+                    contentDescription = if (track.isLiked) "Unlike" else "Like",
+                    tint = if (track.isLiked) ArminColors.AccentPrimary else ArminColors.TextMuted,
+                    modifier = Modifier.size(16.dp),
+                )
             }
         }
     }
@@ -536,40 +782,29 @@ private fun PermissionRationale(
     onGrantClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Box(
-        modifier = modifier.padding(24.dp),
-        contentAlignment = Alignment.Center,
+    Column(
+        modifier = modifier.padding(horizontal = 24.dp, vertical = 48.dp),
+        verticalArrangement = Arrangement.Center,
     ) {
-        Card(
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant,
-            ),
-        ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.MusicNote,
-                    contentDescription = null,
-                    modifier = Modifier.size(48.dp),
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-                Text(
-                    text = "Local Audio Access Needed",
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                Text(
-                    text = "Armin indexes and plays music stored on your device completely offline. Grant audio permission to scan your library.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Button(onClick = onGrantClick) {
-                    Text("Grant Audio Permission")
-                }
-            }
-        }
+        ArminStamp(text = "PERMISSION REQUIRED")
+        Spacer(modifier = Modifier.height(16.dp))
+        Text(
+            text = "local audio index",
+            style = MaterialTheme.typography.headlineSmall,
+            color = ArminColors.TextPrimary,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = "armin reads and analyzes audio files stored on your device offline. grant audio permission to build your library.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = ArminColors.TextBody,
+        )
+        Spacer(modifier = Modifier.height(20.dp))
+        FlatConsoleButton(
+            label = "▸ GRANT AUDIO ACCESS",
+            onClick = onGrantClick,
+            emphasized = true,
+        )
     }
 }
 
@@ -579,176 +814,139 @@ private fun EmptyLibraryState(
     onRescan: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Box(
-        modifier = modifier.padding(24.dp),
-        contentAlignment = Alignment.Center,
+    Column(
+        modifier = modifier.padding(horizontal = 24.dp, vertical = 48.dp),
+        verticalArrangement = Arrangement.Center,
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.AudioFile,
-                contentDescription = null,
-                modifier = Modifier.size(48.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        Text(
+            text = if (hasSearchQuery) "NO MATCHES" else "EMPTY LIBRARY",
+            style = MaterialTheme.typography.titleMedium,
+            color = ArminColors.TextHeading,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = if (hasSearchQuery) {
+                "no tracks match the current filter."
+            } else {
+                "no music tracks (>= 30s) detected in mediastore."
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = ArminColors.TextSecondary,
+        )
+        if (!hasSearchQuery) {
+            Spacer(modifier = Modifier.height(20.dp))
+            FlatConsoleButton(
+                label = "▸ RESCAN DEVICE",
+                onClick = onRescan,
+                emphasized = true,
             )
-            Text(
-                text = if (hasSearchQuery) {
-                    "No matching tracks found"
-                } else {
-                    "No local music tracks found (>= 30s)"
-                },
-                style = MaterialTheme.typography.titleMedium,
-            )
-            if (!hasSearchQuery) {
-                Button(onClick = onRescan) {
-                    Text("Rescan Device")
-                }
-            }
         }
     }
 }
 
 @Composable
-private fun TrackRow(
-    track: TrackEntity,
-    isCurrent: Boolean,
-    isPlaying: Boolean,
-    onClick: () -> Unit,
-    onToggleLike: (() -> Unit)?,
-    onStartRadio: () -> Unit,
-) {
-    ListItem(
-        modifier = Modifier.clickable(onClick = onClick),
-        colors = ListItemDefaults.colors(
-            containerColor = if (isCurrent) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-            } else {
-                MaterialTheme.colorScheme.surface
-            },
-        ),
-        leadingContent = {
-            Surface(
-                shape = MaterialTheme.shapes.small,
-                color = if (isCurrent) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.surfaceVariant
-                },
-                modifier = Modifier.size(44.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.MusicNote,
-                        contentDescription = null,
-                        tint = if (isCurrent) {
-                            MaterialTheme.colorScheme.onPrimary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
-                }
-            }
-        },
-        headlineContent = {
-            Text(
-                text = track.title,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-            )
-        },
-        supportingContent = {
-            Text(
-                text = "${track.artist} • ${formatPlaybackDuration(track.durationMs)}",
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        },
-        trailingContent = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (onToggleLike != null) {
-                    IconButton(onClick = onToggleLike) {
-                        Icon(
-                            imageVector = if (track.isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                            contentDescription = if (track.isLiked) "Unlike" else "Like",
-                            tint = if (track.isLiked) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                        )
-                    }
-                }
-                IconButton(onClick = onStartRadio) {
-                    Icon(
-                        imageVector = Icons.Rounded.Radio,
-                        contentDescription = "Start radio from track",
-                    )
-                }
-            }
-        },
-    )
-}
-
-@Composable
-private fun MiniPlayerBar(
+private fun MiniPlayerDock(
     playback: PlaybackState,
     onTogglePlayPause: () -> Unit,
     onSkipPrevious: () -> Unit,
     onSkipNext: () -> Unit,
     onClick: () -> Unit,
 ) {
-    Surface(
-        tonalElevation = 6.dp,
-        shadowElevation = 6.dp,
+    Column(
         modifier = Modifier
             .fillMaxWidth()
+            .background(ArminColors.BgSurface)
+            .navigationBarsPadding()
             .clickable(onClick = onClick),
     ) {
-        Column {
-            val progress = if (playback.durationMs > 0L) {
-                (playback.positionMs.toFloat() / playback.durationMs.toFloat()).coerceIn(0f, 1f)
-            } else {
-                0f
-            }
-            LinearProgressIndicator(
-                progress = { progress },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
+        val progress = if (playback.durationMs > 0L) {
+            (playback.positionMs.toFloat() / playback.durationMs.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+        // Sharp 2dp crimson playhead progress line along top edge
+        LinearProgressIndicator(
+            progress = { progress },
+            color = ArminColors.AccentPrimary,
+            trackColor = ArminColors.BorderSubtle,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(2.dp),
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (playback.queueMode != QueueMode.LIBRARY) {
+                        ArminStamp(
+                            text = if (playback.queueMode == QueueMode.RADIO) "RADIO" else "MIX",
+                        )
+                    }
                     Text(
                         text = playback.title.ifBlank { "Now Playing" },
                         style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = playback.artist.ifBlank { "Unknown Artist" },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = ArminColors.TextPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                IconButton(onClick = onSkipPrevious, enabled = playback.hasPrevious) {
-                    Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous")
-                }
-                FilledIconButton(onClick = onTogglePlayPause) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "${playback.artist.ifBlank { "unknown artist" }} · ${formatPlaybackDuration(playback.positionMs)} / ${formatPlaybackDuration(playback.durationMs)}".lowercase(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ArminColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = onSkipPrevious,
+                    enabled = playback.hasPrevious,
+                    modifier = Modifier.size(36.dp),
+                ) {
                     Icon(
-                        imageVector = if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (playback.isPlaying) "Pause" else "Play",
+                        imageVector = Icons.Sharp.SkipPrevious,
+                        contentDescription = "Previous",
+                        tint = if (playback.hasPrevious) ArminColors.TextBody else ArminColors.TextMuted,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
-                IconButton(onClick = onSkipNext, enabled = playback.hasNext) {
-                    Icon(Icons.Rounded.SkipNext, contentDescription = "Next")
+                Spacer(modifier = Modifier.width(4.dp))
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .background(ArminColors.AccentPrimary)
+                        .clickable(onClick = onTogglePlayPause),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (playback.isPlaying) Icons.Sharp.Pause else Icons.Sharp.PlayArrow,
+                        contentDescription = if (playback.isPlaying) "Pause" else "Play",
+                        tint = ArminColors.TextOnAccent,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.width(4.dp))
+                IconButton(
+                    onClick = onSkipNext,
+                    enabled = playback.hasNext,
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Sharp.SkipNext,
+                        contentDescription = "Next",
+                        tint = if (playback.hasNext) ArminColors.TextBody else ArminColors.TextMuted,
+                        modifier = Modifier.size(20.dp),
+                    )
                 }
             }
         }

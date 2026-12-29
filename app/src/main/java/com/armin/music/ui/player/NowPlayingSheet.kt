@@ -1,46 +1,45 @@
 package com.armin.music.ui.player
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Radio
-import androidx.compose.material.icons.rounded.RepeatOne
-import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.sharp.Favorite
+import androidx.compose.material.icons.sharp.FavoriteBorder
+import androidx.compose.material.icons.sharp.Pause
+import androidx.compose.material.icons.sharp.PlayArrow
+import androidx.compose.material.icons.sharp.RepeatOne
+import androidx.compose.material.icons.sharp.SkipNext
+import androidx.compose.material.icons.sharp.SkipPrevious
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.armin.music.engine.QueueMode
 import com.armin.music.playback.PlaybackState
+import com.armin.music.ui.theme.ArminColors
+import com.armin.music.ui.theme.ArminStamp
+import com.armin.music.ui.theme.EditorialSectionHeader
+import com.armin.music.ui.theme.FlatConsoleButton
+import com.armin.music.ui.theme.WaveformScrubber
 import java.util.Locale
 
 @Composable
@@ -55,115 +54,115 @@ fun NowPlayingSheetContent(
     onSkipNext: () -> Unit,
     onSeekTo: (Long) -> Unit,
 ) {
-    var isDragging by remember { mutableStateOf(false) }
-    var dragFraction by remember { mutableFloatStateOf(0f) }
-
     val duration = playback.durationMs.coerceAtLeast(1L)
-    val currentFraction = (playback.positionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
-    val displayedFraction = if (isDragging) dragFraction else currentFraction
-    val displayedPositionMs = if (isDragging) {
-        (dragFraction * duration).toLong()
-    } else {
-        playback.positionMs
-    }
+    val fraction = (playback.positionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .background(ArminColors.BgCanvas)
+            .navigationBarsPadding()
             .padding(horizontal = 24.dp)
-            .padding(bottom = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+            .padding(top = 8.dp, bottom = 24.dp),
     ) {
+        // Top status bar: active engine stamp + tabular queue position
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            AssistChip(
-                onClick = {},
-                label = {
-                    Text(
-                        when (playback.queueMode) {
-                            QueueMode.LIBRARY -> "Library Queue"
-                            QueueMode.RADIO -> "Armin Radio"
-                            QueueMode.MOOD_MIX -> "Mood Mix"
-                        },
-                    )
+            ArminStamp(
+                text = when (playback.queueMode) {
+                    QueueMode.LIBRARY -> "LIBRARY"
+                    QueueMode.RADIO -> "ARMIN RADIO"
+                    QueueMode.MOOD_MIX -> "MOOD MIX"
                 },
+                active = playback.queueMode != QueueMode.LIBRARY,
             )
-            Text(
-                text = if (playback.queueSize > 0 && playback.currentQueueIndex >= 0) {
-                    "${playback.currentQueueIndex + 1} / ${playback.queueSize}"
-                } else {
-                    ""
-                },
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (playback.queueSize > 0 && playback.currentQueueIndex >= 0) {
+                Text(
+                    text = String.format(
+                        Locale.US,
+                        "%02d / %02d",
+                        playback.currentQueueIndex + 1,
+                        playback.queueSize,
+                    ),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ArminColors.TextSand,
+                )
+            }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(22.dp))
+
+        // Left-aligned editorial track spotlight
         Text(
             text = playback.title.ifBlank { "Unknown Track" },
             style = MaterialTheme.typography.headlineSmall,
+            color = ArminColors.TextPrimary,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        Spacer(modifier = Modifier.height(4.dp))
+        Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = listOf(playback.artist, playback.album)
                 .filter { it.isNotBlank() }
-                .joinToString(" • "),
+                .joinToString(" — ")
+                .lowercase(),
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = ArminColors.TextSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
 
-        Spacer(modifier = Modifier.height(16.dp))
-        Slider(
-            value = displayedFraction,
-            onValueChange = { fraction ->
-                isDragging = true
-                dragFraction = fraction
+        Spacer(modifier = Modifier.height(24.dp))
+
+        // Technical monochrome waveform scrubber + tabular timecodes
+        WaveformScrubber(
+            fraction = fraction,
+            seedId = playback.currentTrackId ?: 0L,
+            onSeekFraction = { target ->
+                onSeekTo((target * duration).toLong())
             },
-            onValueChangeFinished = {
-                onSeekTo((dragFraction * duration).toLong())
-                isDragging = false
-            },
-            modifier = Modifier.fillMaxWidth(),
         )
+        Spacer(modifier = Modifier.height(8.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = formatPlaybackDuration(displayedPositionMs),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                text = formatPlaybackDuration(playback.positionMs),
+                style = MaterialTheme.typography.labelMedium,
+                color = ArminColors.TextSand,
             )
             Text(
                 text = formatPlaybackDuration(playback.durationMs),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.labelMedium,
+                color = ArminColors.TextSecondary,
             )
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(22.dp))
+
+        // Flat transport console row
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceEvenly,
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            IconButton(onClick = onToggleRepeatOne) {
+            IconButton(
+                onClick = onToggleRepeatOne,
+                modifier = Modifier.size(44.dp),
+            ) {
                 Icon(
-                    imageVector = Icons.Rounded.RepeatOne,
+                    imageVector = Icons.Sharp.RepeatOne,
                     contentDescription = "Toggle repeat one",
                     tint = if (playback.repeatOneEnabled) {
-                        MaterialTheme.colorScheme.primary
+                        ArminColors.AccentBright
                     } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
+                        ArminColors.TextMuted
                     },
+                    modifier = Modifier.size(20.dp),
                 )
             }
             IconButton(
@@ -172,19 +171,24 @@ fun NowPlayingSheetContent(
                 modifier = Modifier.size(48.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.SkipPrevious,
+                    imageVector = Icons.Sharp.SkipPrevious,
                     contentDescription = "Previous track",
-                    modifier = Modifier.size(32.dp),
+                    tint = if (playback.hasPrevious) ArminColors.TextPrimary else ArminColors.TextMuted,
+                    modifier = Modifier.size(28.dp),
                 )
             }
-            FilledIconButton(
-                onClick = onTogglePlayPause,
-                modifier = Modifier.size(64.dp),
+            Box(
+                modifier = Modifier
+                    .size(width = 72.dp, height = 52.dp)
+                    .background(ArminColors.AccentPrimary)
+                    .clickable(onClick = onTogglePlayPause),
+                contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    imageVector = if (playback.isPlaying) Icons.Sharp.Pause else Icons.Sharp.PlayArrow,
                     contentDescription = if (playback.isPlaying) "Pause" else "Play",
-                    modifier = Modifier.size(36.dp),
+                    tint = ArminColors.TextOnAccent,
+                    modifier = Modifier.size(30.dp),
                 )
             }
             IconButton(
@@ -193,82 +197,86 @@ fun NowPlayingSheetContent(
                 modifier = Modifier.size(48.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.SkipNext,
+                    imageVector = Icons.Sharp.SkipNext,
                     contentDescription = "Next track",
-                    modifier = Modifier.size(32.dp),
+                    tint = if (playback.hasNext) ArminColors.TextPrimary else ArminColors.TextMuted,
+                    modifier = Modifier.size(28.dp),
                 )
             }
-            IconButton(onClick = onToggleLike) {
+            IconButton(
+                onClick = onToggleLike,
+                modifier = Modifier.size(44.dp),
+            ) {
                 Icon(
-                    imageVector = if (isCurrentLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    imageVector = if (isCurrentLiked) Icons.Sharp.Favorite else Icons.Sharp.FavoriteBorder,
                     contentDescription = if (isCurrentLiked) "Unlike track" else "Like track",
-                    tint = if (isCurrentLiked) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
+                    tint = if (isCurrentLiked) ArminColors.AccentPrimary else ArminColors.TextMuted,
+                    modifier = Modifier.size(20.dp),
                 )
             }
         }
 
         if (playback.queueMode == QueueMode.LIBRARY) {
-            Spacer(modifier = Modifier.height(12.dp))
-            FilledTonalButton(onClick = onStartRadioFromCurrent) {
-                Icon(Icons.Rounded.Radio, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.size(8.dp))
-                Text("Start Radio from this track")
-            }
+            Spacer(modifier = Modifier.height(18.dp))
+            FlatConsoleButton(
+                label = "▸ SEED RADIO FROM TRACK",
+                onClick = onStartRadioFromCurrent,
+                emphasized = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
 
         if (playback.upcomingPreview.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(16.dp))
-            HorizontalDivider()
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = "Up Next",
-                style = MaterialTheme.typography.titleSmall,
-                modifier = Modifier.align(Alignment.Start),
+            Spacer(modifier = Modifier.height(26.dp))
+            EditorialSectionHeader(
+                title = "Up Next",
+                count = String.format(Locale.US, "%02d", playback.upcomingPreview.size),
             )
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(10.dp))
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(150.dp),
             ) {
-                items(playback.upcomingPreview, key = { "${it.trackId}_${it.isCurrent}" }) { item ->
+                itemsIndexed(
+                    items = playback.upcomingPreview,
+                    key = { _, item -> "${item.trackId}_${item.isCurrent}" },
+                ) { index, item ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                            .then(
+                                if (item.isCurrent) {
+                                    Modifier
+                                        .background(ArminColors.BgSurface)
+                                        .border(1.dp, ArminColors.BorderSubtle)
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .padding(vertical = 8.dp, horizontal = if (item.isCurrent) 10.dp else 0.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        Text(
+                            text = if (item.isCurrent) "▸" else String.format(Locale.US, "%02d", index + 1),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (item.isCurrent) ArminColors.AccentPrimary else ArminColors.TextMuted,
+                            modifier = Modifier.width(26.dp),
+                        )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = item.title.ifBlank { "Track ${item.trackId}" },
                                 style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = if (item.isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (item.isCurrent) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
+                                color = if (item.isCurrent) ArminColors.AccentBright else ArminColors.TextPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = item.artist,
+                                text = item.artist.lowercase(),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = ArminColors.TextSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (item.isCurrent) {
-                            Text(
-                                text = "Playing",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
                             )
                         }
                     }
@@ -282,5 +290,5 @@ fun formatPlaybackDuration(durationMs: Long): String {
     val totalSeconds = (durationMs / 1000L).coerceAtLeast(0L)
     val minutes = totalSeconds / 60L
     val seconds = totalSeconds % 60L
-    return String.format(Locale.US, "%d:%02d", minutes, seconds)
+    return String.format(Locale.US, "%02d:%02d", minutes, seconds)
 }
