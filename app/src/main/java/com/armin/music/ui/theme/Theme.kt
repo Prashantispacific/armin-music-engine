@@ -14,27 +14,33 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * Low-glare, eye-comfortable dark palette designed for extended music listening:
- * - Warm charcoal canvas (#121316) avoids OLED pitch-black halation
- * - Soft alabaster text (#ECEAE4) avoids pure-white eye strain
- * - Warm vinyl amber (#D8A15D) provides calm contrast without harsh red/neon glare
+ * Armin dark palette:
+ * - Deep cool obsidian-slate canvas (#101114) and layered slate surfaces (#17191E / #20232B)
+ * - Crisp alabaster primary text (#F4F4F6) and cool gray secondary metadata (#A4A9B6)
+ * - Warm coral-crimson primary accent (#EB5E55) paired with warm gold highlights (#E2A856)
  */
 object MusicPalette {
-    val Canvas = Color(0xFF121316)
-    val SurfaceLow = Color(0xFF191A1F)
-    val Surface = Color(0xFF202228)
-    val SurfaceHigh = Color(0xFF282B33)
+    val Canvas = Color(0xFF101114)
+    val SurfaceLow = Color(0xFF17191E)
+    val Surface = Color(0xFF20232B)
+    val SurfaceHigh = Color(0xFF2B2F3A)
 
-    val TextPrimary = Color(0xFFECEAE4)
-    val TextSecondary = Color(0xFF9B9EA8)
-    val TextMuted = Color(0xFF6F737E)
+    val TextPrimary = Color(0xFFF4F4F6)
+    val TextSecondary = Color(0xFFA4A9B6)
+    val TextMuted = Color(0xFF6E7485)
 
-    val Accent = Color(0xFFD8A15D)
-    val AccentSoft = Color(0xFF2A241B)
-    val AccentText = Color(0xFF18140E)
+    val Accent = Color(0xFFEB5E55)
+    val AccentGold = Color(0xFFE2A856)
+    val HealthyGreen = Color(0xFF34C77B)
+    val HealthyGreenMuted = Color(0xFF28965E)
+    val AccentSoft = Color(0xFF2B1C1E)
+    val AccentText = Color(0xFF120C0C)
 
-    val SubtleStroke = Color(0xFF2B2E36)
-    val ErrorSoft = Color(0xFFD97777)
+    val LikedGradientStart = Color(0xFFB83B5E)
+    val LikedGradientEnd = Color(0xFFF08A5D)
+
+    val SubtleStroke = Color(0xFF2B2F3A)
+    val ErrorSoft = Color(0xFFFF6B6B)
 }
 
 private val ArminMusicColorScheme = darkColorScheme(

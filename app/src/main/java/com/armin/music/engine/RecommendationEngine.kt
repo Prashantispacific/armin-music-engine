@@ -141,15 +141,22 @@ class RecommendationEngine(
         val sessionExpired = isSessionExpired(currentSession, nowMs)
         val sessionVersionMismatch = currentSession != null &&
             currentSession.featureVersion != trackFeatureVersion
+        val sessionDowngrade = currentSession != null &&
+            trackFeatureVersion < currentSession.featureVersion
 
         val nextSessionVec: FloatArray? = when {
             isPositive -> {
-                val baseSession = if (sessionExpired || sessionVersionMismatch || isManualPlay && sessionExpired) {
-                    null
-                } else {
+                if (!sessionExpired && sessionDowngrade) {
+                    // Do not wipe an active higher-version session with a lower-version fallback track.
                     currentSession?.vector
+                } else {
+                    val baseSession = if (sessionExpired || sessionVersionMismatch) {
+                        null
+                    } else {
+                        currentSession?.vector
+                    }
+                    VectorMath.ewmaPositive(baseSession, normalizedTrack, SESSION_ALPHA)
                 }
-                VectorMath.ewmaPositive(baseSession, normalizedTrack, SESSION_ALPHA)
             }
             isEarlySkip -> {
                 if (sessionExpired || sessionVersionMismatch) {
@@ -167,9 +174,11 @@ class RecommendationEngine(
             }
         }
 
-        val updatedSession = if (nextSessionVec != null &&
-            (isPositive || isEarlySkip || (sessionExpired && isManualPlay))
-        ) {
+        val shouldUpdateSession = nextSessionVec != null &&
+            (isPositive || isEarlySkip || (sessionExpired && isManualPlay)) &&
+            (sessionExpired || !sessionDowngrade)
+
+        val updatedSession = if (shouldUpdateSession) {
             val resultingVersion = if (sessionVersionMismatch && !isPositive) {
                 currentSession!!.featureVersion
             } else {
@@ -177,7 +186,7 @@ class RecommendationEngine(
             }
             TasteVectorRecord(
                 key = KEY_SESSION,
-                vector = nextSessionVec,
+                vector = nextSessionVec!!,
                 featureVersion = resultingVersion,
                 updatedAt = nowMs,
             )
@@ -185,11 +194,13 @@ class RecommendationEngine(
             currentSession
         }
 
-        val bucketVersionMismatch = currentBucket != null &&
-            currentBucket.featureVersion != trackFeatureVersion
+        val bucketDowngrade = currentBucket != null &&
+            trackFeatureVersion < currentBucket.featureVersion
+        val bucketUpgrade = currentBucket != null &&
+            trackFeatureVersion > currentBucket.featureVersion
 
-        val updatedBucket = if (isPositive) {
-            val baseBucket = if (bucketVersionMismatch) null else currentBucket?.vector
+        val updatedBucket = if (isPositive && !bucketDowngrade) {
+            val baseBucket = if (bucketUpgrade) null else currentBucket?.vector
             val nextBucketVec = VectorMath.ewmaPositive(baseBucket, normalizedTrack, TIME_BUCKET_ALPHA)
             if (nextBucketVec != null) {
                 TasteVectorRecord(
@@ -215,6 +226,7 @@ class RecommendationEngine(
         if (events.isEmpty()) return 0.0
         var sum = 0.0
         for (event in events) {
+            if (!event.weight.isFinite()) continue
             val ageMs = nowMs - event.timestamp
             if (ageMs > NINETY_DAYS_MS) continue
             val daysAgo = max(0.0, ageMs.toDouble() / MILLIS_PER_DAY)
@@ -239,11 +251,15 @@ class RecommendationEngine(
         var totalSuccess = 0
         var maxSuccess = 0
         var candidateSuccess = 0
+        var candidateSkip = 0
         for (t in transitionsFromPrev) {
             val count = t.successCount.coerceAtLeast(0)
             totalSuccess += count
             if (count > maxSuccess) maxSuccess = count
-            if (t.toTrackId == candidateId) candidateSuccess = count
+            if (t.toTrackId == candidateId) {
+                candidateSuccess = count
+                candidateSkip = t.skipCount.coerceAtLeast(0)
+            }
         }
         if (totalSuccess == 0) return 0.0f
 
@@ -251,7 +267,14 @@ class RecommendationEngine(
         val pCandidate = (candidateSuccess.toDouble() + 0.1) / denom
         val maxP = (maxSuccess.toDouble() + 0.1) / denom
         if (maxP <= 0.0) return 0.0f
-        return (pCandidate / maxP).toFloat().coerceIn(0.0f, 1.0f)
+
+        val totalAttempts = candidateSuccess + candidateSkip
+        val reliability = if (totalAttempts > 0) {
+            (candidateSuccess.toDouble() + 1.0) / (totalAttempts.toDouble() + 1.0)
+        } else {
+            1.0
+        }
+        return ((pCandidate / maxP) * reliability).toFloat().coerceIn(0.0f, 1.0f)
     }
 
     fun metaSimilarity(
@@ -436,12 +459,20 @@ class RecommendationEngine(
         nowMs: Long,
     ): List<ScoredCandidate> {
         if (scoredCandidates.isEmpty()) return emptyList()
-        val medianSessionSim = median(scoredCandidates.map { it.sessionSimilarity })
-        return scoredCandidates.filter { candidate ->
+        val eligibleOld = scoredCandidates.filter { candidate ->
             val lastPlayed = candidate.track.lastPlayedAt
             lastPlayed > 0L &&
                 (nowMs - lastPlayed) >= FOURTEEN_DAYS_MS &&
-                candidate.sessionSimilarity > medianSessionSim
+                candidate.skipPenalty < MAX_REDISCOVERY_SKIP_PENALTY
+        }
+        if (eligibleOld.isEmpty()) return emptyList()
+
+        val medianSessionSim = median(scoredCandidates.map { it.sessionSimilarity })
+        val strictlyAboveMedian = eligibleOld.filter { it.sessionSimilarity > medianSessionSim }
+        return if (strictlyAboveMedian.isNotEmpty()) {
+            strictlyAboveMedian
+        } else {
+            eligibleOld.filter { it.sessionSimilarity >= medianSessionSim }
         }
     }
 
@@ -493,6 +524,7 @@ class RecommendationEngine(
         const val MILLIS_PER_DAY = 86_400_000.0
         const val NINETY_DAYS_MS = 90L * 86_400_000L
         const val FOURTEEN_DAYS_MS = 14L * 86_400_000L
+        const val MAX_REDISCOVERY_SKIP_PENALTY = 0.45f
         val DECAY_LAMBDA: Double = ln(2.0) / 30.0
     }
 }

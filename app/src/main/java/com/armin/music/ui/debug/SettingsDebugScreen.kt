@@ -1,6 +1,9 @@
 package com.armin.music.ui.debug
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -20,7 +23,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.armin.music.ui.theme.ArminBrandMark
 import com.armin.music.ui.theme.MusicPalette
 import java.util.Locale
 
@@ -34,21 +41,120 @@ fun SettingsDebugScreen(
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 152.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item {
-            Text(
-                text = "Settings",
-                style = MaterialTheme.typography.headlineMedium,
-                color = MusicPalette.TextPrimary,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                ArminBrandMark()
+                Text(
+                    text = "Settings",
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MusicPalette.TextPrimary,
+                )
+            }
+        }
+
+        // Daily & Weekly Listening Time + 7-day bar breakdown
+        item {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MusicPalette.SurfaceLow,
+                border = BorderStroke(1.dp, MusicPalette.SubtleStroke),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Text(
+                        text = "Listening Time",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MusicPalette.TextPrimary,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        ListeningTotalPill(
+                            label = "Today",
+                            value = DebugMetricsCalculator.formatDurationSummary(metrics.dailyListenedMs),
+                            valueColor = MusicPalette.HealthyGreen,
+                            modifier = Modifier.weight(1f),
+                        )
+                        ListeningTotalPill(
+                            label = "This Week (7d)",
+                            value = DebugMetricsCalculator.formatDurationSummary(metrics.weeklyListenedMs),
+                            valueColor = MusicPalette.HealthyGreenMuted,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (metrics.dailyBreakdown.isNotEmpty()) {
+                        val maxMs = metrics.dailyBreakdown.maxOf { it.listenedMs }.coerceAtLeast(60_000L)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Bottom,
+                        ) {
+                            metrics.dailyBreakdown.forEachIndexed { idx, day ->
+                                val isToday = idx == metrics.dailyBreakdown.lastIndex
+                                val ratio = (day.listenedMs.toFloat() / maxMs.toFloat()).coerceIn(0f, 1f)
+                                val barHeight = (8f + ratio * 52f).dp
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = if (day.listenedMs > 0L) {
+                                            DebugMetricsCalculator.formatDurationSummary(day.listenedMs)
+                                        } else {
+                                            ""
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isToday) MusicPalette.HealthyGreen else MusicPalette.TextSecondary,
+                                        maxLines = 1,
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.58f)
+                                            .height(barHeight)
+                                            .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
+                                            .background(
+                                                when {
+                                                    day.listenedMs == 0L -> MusicPalette.SurfaceHigh
+                                                    isToday -> MusicPalette.HealthyGreen
+                                                    else -> MusicPalette.HealthyGreenMuted.copy(alpha = 0.78f)
+                                                },
+                                            ),
+                                    )
+                                    Text(
+                                        text = day.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (isToday) MusicPalette.TextPrimary else MusicPalette.TextSecondary,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         item {
             Surface(
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(14.dp),
                 color = MusicPalette.SurfaceLow,
+                border = BorderStroke(1.dp, MusicPalette.SubtleStroke),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
@@ -58,6 +164,7 @@ fun SettingsDebugScreen(
                     Text(
                         text = "Audio Analysis",
                         style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
                         color = MusicPalette.TextPrimary,
                     )
                     Text(
@@ -65,15 +172,22 @@ fun SettingsDebugScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MusicPalette.TextSecondary,
                     )
+                    if (metrics.failedAnalysisTracks > 0) {
+                        Text(
+                            text = "${metrics.failedAnalysisTracks} track(s) failed decoding — tap below to retry with PCM fallback.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MusicPalette.AccentGold,
+                        )
+                    }
                     Button(
                         onClick = onRunAudioAnalysis,
                         shape = RoundedCornerShape(24.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MusicPalette.Surface,
+                            containerColor = MusicPalette.SurfaceHigh,
                             contentColor = MusicPalette.TextPrimary,
                         ),
                     ) {
-                        Text("Analyze Pending Songs")
+                        Text("Analyze Pending Songs", fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -81,8 +195,9 @@ fun SettingsDebugScreen(
 
         item {
             Surface(
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(14.dp),
                 color = MusicPalette.SurfaceLow,
+                border = BorderStroke(1.dp, MusicPalette.SubtleStroke),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
@@ -92,10 +207,11 @@ fun SettingsDebugScreen(
                     Text(
                         text = "Taste Backup",
                         style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
                         color = MusicPalette.TextPrimary,
                     )
                     Text(
-                        text = "Save or restore your likes, play counts, and listening profile.",
+                        text = "Export or restore your likes, play counts, listening history, and taste vectors.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MusicPalette.TextSecondary,
                     )
@@ -112,14 +228,14 @@ fun SettingsDebugScreen(
                             ),
                             modifier = Modifier.weight(1f),
                         ) {
-                            Text("Export")
+                            Text("Export", fontWeight = FontWeight.Bold)
                         }
                         OutlinedButton(
                             onClick = onImportBackup,
                             shape = RoundedCornerShape(24.dp),
                             modifier = Modifier.weight(1f),
                         ) {
-                            Text("Import", color = MusicPalette.TextPrimary)
+                            Text("Import", color = MusicPalette.TextPrimary, fontWeight = FontWeight.SemiBold)
                         }
                     }
                     statusMessage?.let { msg ->
@@ -135,8 +251,9 @@ fun SettingsDebugScreen(
 
         item {
             Surface(
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(14.dp),
                 color = MusicPalette.SurfaceLow,
+                border = BorderStroke(1.dp, MusicPalette.SubtleStroke),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
@@ -146,6 +263,7 @@ fun SettingsDebugScreen(
                     Text(
                         text = "Listening Insights",
                         style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
                         color = MusicPalette.TextPrimary,
                     )
                     Spacer(modifier = Modifier.height(2.dp))
@@ -156,6 +274,34 @@ fun SettingsDebugScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ListeningTotalPill(
+    label: String,
+    value: String,
+    valueColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(MusicPalette.Surface)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = value,
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold,
+            color = valueColor,
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MusicPalette.TextSecondary,
+        )
     }
 }
 
@@ -174,6 +320,7 @@ private fun InsightRow(label: String, value: String) {
         Text(
             text = value,
             style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
             color = MusicPalette.TextPrimary,
         )
     }

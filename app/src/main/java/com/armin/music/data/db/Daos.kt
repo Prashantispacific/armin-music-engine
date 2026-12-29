@@ -121,6 +121,18 @@ interface TrackDao {
     @Query(
         """
         UPDATE tracks
+        SET analysisStatus = ${TrackEntity.ANALYSIS_PENDING},
+            analysisAttempts = 0
+        WHERE isAvailable = 1
+          AND featureVersion < ${TrackEntity.FEATURE_VERSION_BLISS}
+          AND analysisStatus = ${TrackEntity.ANALYSIS_FAILED}
+        """,
+    )
+    suspend fun resetFailedAnalysis(): Int
+
+    @Query(
+        """
+        UPDATE tracks
         SET analysisAttempts = analysisAttempts + 1,
             analysisStatus = CASE
                 WHEN analysisAttempts + 1 >= :maxAttempts THEN ${TrackEntity.ANALYSIS_FAILED}
@@ -134,7 +146,7 @@ interface TrackDao {
     @Query(
         """
         UPDATE tracks
-        SET lastPlayedAt = :lastPlayedAt,
+        SET lastPlayedAt = CASE WHEN :updateLastPlayed = 1 THEN :lastPlayedAt ELSE lastPlayedAt END,
             playCount = playCount + :playIncrement,
             skipCount = skipCount + :skipIncrement
         WHERE id = :trackId
@@ -145,6 +157,7 @@ interface TrackDao {
         lastPlayedAt: Long,
         playIncrement: Int,
         skipIncrement: Int,
+        updateLastPlayed: Boolean = true,
     )
 
     @Query(
@@ -165,8 +178,41 @@ interface TrackDao {
         lastPlayedAt: Long,
     )
 
+    @Query("SELECT * FROM tracks WHERE isAvailable = 0")
+    suspend fun getUnavailableTracks(): List<TrackEntity>
+
+    @Query(
+        """
+        UPDATE tracks
+        SET featureVec = :featureVec,
+            featureVersion = :featureVersion,
+            analysisStatus = :analysisStatus,
+            analysisAttempts = :analysisAttempts,
+            lastPlayedAt = :lastPlayedAt,
+            playCount = :playCount,
+            skipCount = :skipCount,
+            isLiked = :isLiked
+        WHERE id = :trackId
+        """,
+    )
+    suspend fun copyPreservedState(
+        trackId: Long,
+        featureVec: ByteArray?,
+        featureVersion: Int,
+        analysisStatus: Int,
+        analysisAttempts: Int,
+        lastPlayedAt: Long,
+        playCount: Int,
+        skipCount: Int,
+        isLiked: Boolean,
+    )
+
+    @Query("DELETE FROM tracks WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<Long>)
+
     @Transaction
     suspend fun syncScannedTracks(scannedTracks: List<TrackEntity>): SyncStats {
+        val unavailableBefore = getUnavailableTracks().associateBy { it.id }.toMutableMap()
         markAllUnavailable()
         if (scannedTracks.isEmpty()) {
             return SyncStats(totalScanned = 0, inserted = 0, updated = 0)
@@ -174,6 +220,7 @@ interface TrackDao {
         val insertResults = insertIgnore(scannedTracks)
         var inserted = 0
         var updated = 0
+        val newlyInserted = mutableListOf<TrackEntity>()
         for (index in scannedTracks.indices) {
             if (insertResults[index] == -1L) {
                 val track = scannedTracks[index]
@@ -190,14 +237,61 @@ interface TrackDao {
                 updated++
             } else {
                 inserted++
+                newlyInserted.add(scannedTracks[index])
             }
         }
+
+        // Preserve vectors & stats when MediaStore assigns a new _ID after moving/renaming a file.
+        if (newlyInserted.isNotEmpty()) {
+            val allUnavailable = getUnavailableTracks() + unavailableBefore.values
+            val uniqueOldBySig = allUnavailable
+                .distinctBy { it.id }
+                .filter {
+                    it.featureVersion > TrackEntity.FEATURE_VERSION_NONE ||
+                        it.playCount > 0 ||
+                        it.skipCount > 0 ||
+                        it.isLiked ||
+                        it.lastPlayedAt > 0L
+                }
+                .groupBy { sigKey(it) }
+                .filterValues { it.size == 1 }
+                .mapValues { it.value.first() }
+
+            val newBySig = newlyInserted.groupBy { sigKey(it) }
+            val idsToDelete = mutableListOf<Long>()
+            for ((sig, newTracks) in newBySig) {
+                if (newTracks.size != 1) continue
+                val old = uniqueOldBySig[sig] ?: continue
+                val fresh = newTracks.first()
+                if (old.id != fresh.id) {
+                    copyPreservedState(
+                        trackId = fresh.id,
+                        featureVec = old.featureVec,
+                        featureVersion = old.featureVersion,
+                        analysisStatus = old.analysisStatus,
+                        analysisAttempts = old.analysisAttempts,
+                        lastPlayedAt = old.lastPlayedAt,
+                        playCount = old.playCount,
+                        skipCount = old.skipCount,
+                        isLiked = old.isLiked,
+                    )
+                    idsToDelete.add(old.id)
+                }
+            }
+            if (idsToDelete.isNotEmpty()) {
+                deleteByIds(idsToDelete)
+            }
+        }
+
         return SyncStats(
             totalScanned = scannedTracks.size,
             inserted = inserted,
             updated = updated,
         )
     }
+
+    private fun sigKey(track: TrackEntity): Triple<String, String, Long> =
+        Triple(track.title.trim().lowercase(), track.artist.trim().lowercase(), track.durationMs)
 
     data class SyncStats(
         val totalScanned: Int,

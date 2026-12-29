@@ -12,6 +12,7 @@ import kotlinx.coroutines.launch
 class PlaybackTracker(
     private val recommenderRepository: RecommenderRepository,
     private val scope: CoroutineScope,
+    private val persistenceScope: CoroutineScope = scope,
     elapsedRealtimeMs: () -> Long = { SystemClock.elapsedRealtime() },
 ) {
     private val tracker = MonotonicListenTracker(elapsedRealtimeMs)
@@ -113,7 +114,7 @@ class PlaybackTracker(
 
     fun flushOnStop() {
         val snapshot = tracker.flushCurrent() ?: return
-        scope.launch {
+        persistenceScope.launch {
             recommenderRepository.recordListenSnapshot(snapshot)
         }
     }

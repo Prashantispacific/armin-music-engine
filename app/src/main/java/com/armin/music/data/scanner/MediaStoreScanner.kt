@@ -7,6 +7,7 @@ import android.provider.MediaStore
 import com.armin.music.data.db.ArminDatabase
 import com.armin.music.data.db.TrackDao
 import com.armin.music.data.db.TrackEntity
+import com.armin.music.data.youtube.YouTubeMetadataStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -15,6 +16,7 @@ import java.util.concurrent.TimeUnit
 class MediaStoreScanner(
     private val context: Context,
     private val database: ArminDatabase,
+    private val youtubeMetadataStore: YouTubeMetadataStore = YouTubeMetadataStore(context),
 ) {
     suspend fun scanAndSync(): TrackDao.SyncStats = withContext(Dispatchers.IO) {
         val scannedTracks = queryAudioTracks()
@@ -32,6 +34,7 @@ class MediaStoreScanner(
             add(MediaStore.Audio.Media.ARTIST)
             add(MediaStore.Audio.Media.ALBUM)
             add(MediaStore.Audio.Media.DURATION)
+            add(MediaStore.Audio.Media.DISPLAY_NAME)
             @Suppress("DEPRECATION")
             add(MediaStore.Audio.Media.DATA)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -58,6 +61,7 @@ class MediaStoreScanner(
             val artistCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
             val albumCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
             val durationCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+            val displayNameCol = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
             @Suppress("DEPRECATION")
             val dataCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
             val relativePathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -85,25 +89,49 @@ class MediaStoreScanner(
                 }
 
                 val rawTitle = cursor.getString(titleCol)?.trim().orEmpty()
-                val title = rawTitle.ifEmpty {
+                val displayName = if (displayNameCol >= 0) cursor.getString(displayNameCol) else null
+                val storedMeta = youtubeMetadataStore.get(id, displayName)
+
+                val fallbackTitle = rawTitle.ifEmpty {
                     dataPath?.let { File(it).nameWithoutExtension } ?: "Track $id"
                 }
 
                 val rawArtist = cursor.getString(artistCol)?.trim().orEmpty()
-                val artist = if (rawArtist.isEmpty() || rawArtist == MediaStore.UNKNOWN_STRING) {
-                    "Unknown Artist"
-                } else {
-                    rawArtist
-                }
-
                 val rawAlbum = cursor.getString(albumCol)?.trim().orEmpty()
-                val album = if (rawAlbum.isEmpty() || rawAlbum == MediaStore.UNKNOWN_STRING) {
-                    "Unknown Album"
+                val folder = deriveFolder(relativePath, dataPath)
+
+                val parsedLegacy = if (storedMeta == null &&
+                    (rawArtist.isEmpty() || rawArtist == MediaStore.UNKNOWN_STRING) &&
+                    folder.endsWith("Armin", ignoreCase = true)
+                ) {
+                    YouTubeMetadataStore.parseLegacyArminFilename(fallbackTitle)
                 } else {
-                    rawAlbum
+                    null
                 }
 
-                val folder = deriveFolder(relativePath, dataPath)
+                val title = storedMeta?.title?.takeIf { it.isNotBlank() }
+                    ?: parsedLegacy?.first
+                    ?: fallbackTitle
+
+                val artist = storedMeta?.artist?.takeIf { it.isNotBlank() }
+                    ?: parsedLegacy?.second
+                    ?: if (rawArtist.isEmpty() || rawArtist == MediaStore.UNKNOWN_STRING) {
+                        "Unknown Artist"
+                    } else {
+                        rawArtist.removeSuffix(" - Topic").trim()
+                    }
+
+                val album = storedMeta?.album?.takeIf { it.isNotBlank() }
+                    ?: if (rawAlbum.isEmpty() || rawAlbum == MediaStore.UNKNOWN_STRING ||
+                        (parsedLegacy != null && rawAlbum.equals("Armin", ignoreCase = true))
+                    ) {
+                        if (parsedLegacy != null) "YouTube" else "Unknown Album"
+                    } else {
+                        rawAlbum
+                    }
+
+                val effectiveDurationMs = if (durationMs > 0L) durationMs else (storedMeta?.durationMs ?: 0L)
+
                 val genre = if (genreCol >= 0) {
                     cursor.getString(genreCol)?.trim()?.takeIf { it.isNotEmpty() }
                 } else {
@@ -123,7 +151,7 @@ class MediaStoreScanner(
                         album = album,
                         folder = folder,
                         genre = genre,
-                        durationMs = durationMs,
+                        durationMs = effectiveDurationMs,
                         isAvailable = true,
                     ),
                 )

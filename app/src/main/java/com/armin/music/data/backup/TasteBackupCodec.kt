@@ -9,6 +9,19 @@ data class TasteBackupPayload(
     val tasteVectors: List<TasteVectorBackup>,
     val tracks: List<TrackBackup>,
     val transitions: List<TransitionBackup>,
+    val playEvents: List<PlayEventBackup> = emptyList(),
+)
+
+data class PlayEventBackup(
+    val trackUri: String,
+    val trackTitle: String,
+    val trackArtist: String,
+    val trackDurationMs: Long,
+    val timestamp: Long,
+    val timeBucket: String,
+    val completionRatio: Float,
+    val weight: Float,
+    val listenedMs: Long = 0L,
 )
 
 data class TasteVectorBackup(
@@ -95,6 +108,22 @@ object TasteBackupCodec {
             sb.append("      \"skipCount\": ").append(tr.skipCount).append("\n")
             sb.append("    }").append(if (idx < payload.transitions.lastIndex) "," else "").append("\n")
         }
+        sb.append("  ],\n")
+
+        sb.append("  \"playEvents\": [\n")
+        payload.playEvents.forEachIndexed { idx, ev ->
+            sb.append("    {\n")
+            sb.append("      \"trackUri\": ").append(quote(ev.trackUri)).append(",\n")
+            sb.append("      \"trackTitle\": ").append(quote(ev.trackTitle)).append(",\n")
+            sb.append("      \"trackArtist\": ").append(quote(ev.trackArtist)).append(",\n")
+            sb.append("      \"trackDurationMs\": ").append(ev.trackDurationMs).append(",\n")
+            sb.append("      \"timestamp\": ").append(ev.timestamp).append(",\n")
+            sb.append("      \"timeBucket\": ").append(quote(ev.timeBucket)).append(",\n")
+            sb.append("      \"completionRatio\": ").append(if (ev.completionRatio.isFinite()) ev.completionRatio else 0f).append(",\n")
+            sb.append("      \"weight\": ").append(if (ev.weight.isFinite()) ev.weight else 0f).append(",\n")
+            sb.append("      \"listenedMs\": ").append(ev.listenedMs).append("\n")
+            sb.append("    }").append(if (idx < payload.playEvents.lastIndex) "," else "").append("\n")
+        }
         sb.append("  ]\n")
         sb.append("}\n")
         return sb.toString()
@@ -174,12 +203,38 @@ object TasteBackupCodec {
             )
         }
 
+        val rawPlayEvents = root["playEvents"] as? List<Any?> ?: emptyList()
+        val playEvents = rawPlayEvents.mapNotNull { item ->
+            val obj = item as? Map<String, Any?> ?: return@mapNotNull null
+            val trackUri = obj["trackUri"] as? String ?: ""
+            val trackTitle = obj["trackTitle"] as? String ?: return@mapNotNull null
+            val trackArtist = obj["trackArtist"] as? String ?: ""
+            val trackDurationMs = (obj["trackDurationMs"] as? Number)?.toLong() ?: 0L
+            val timestamp = (obj["timestamp"] as? Number)?.toLong() ?: return@mapNotNull null
+            val timeBucket = obj["timeBucket"] as? String ?: return@mapNotNull null
+            val completionRatio = (obj["completionRatio"] as? Number)?.toFloat() ?: 0f
+            val weight = (obj["weight"] as? Number)?.toFloat() ?: return@mapNotNull null
+            val listenedMs = (obj["listenedMs"] as? Number)?.toLong() ?: 0L
+            PlayEventBackup(
+                trackUri = trackUri,
+                trackTitle = trackTitle,
+                trackArtist = trackArtist,
+                trackDurationMs = trackDurationMs,
+                timestamp = timestamp,
+                timeBucket = timeBucket,
+                completionRatio = completionRatio,
+                weight = weight,
+                listenedMs = listenedMs,
+            )
+        }
+
         return TasteBackupPayload(
             version = version,
             exportedAt = exportedAt,
             tasteVectors = tasteVectors,
             tracks = tracks,
             transitions = transitions,
+            playEvents = playEvents,
         )
     }
 
@@ -323,10 +378,14 @@ object TasteBackupCodec {
                 pos++
             }
             val token = src.substring(start, pos)
-            return if (token.contains('.') || token.contains('e') || token.contains('E')) {
-                token.toDouble()
-            } else {
-                token.toLong()
+            return try {
+                if (token.contains('.') || token.contains('e') || token.contains('E')) {
+                    token.toDouble()
+                } else {
+                    token.toLong()
+                }
+            } catch (e: NumberFormatException) {
+                throw IllegalArgumentException("Invalid number '$token' at $start", e)
             }
         }
 

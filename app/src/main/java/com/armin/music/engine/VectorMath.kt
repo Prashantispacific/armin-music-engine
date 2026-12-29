@@ -21,7 +21,11 @@ object VectorMath {
             return null
         }
         val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-        return FloatArray(bytes.size / 4) { buffer.getFloat() }
+        val arr = FloatArray(bytes.size / 4) { buffer.getFloat() }
+        if (arr.any { !it.isFinite() }) {
+            return null
+        }
+        return arr
     }
 
     fun dot(a: FloatArray, b: FloatArray): Float {
@@ -41,6 +45,9 @@ object VectorMath {
     }
 
     fun l2Normalize(vector: FloatArray): FloatArray {
+        if (vector.any { !it.isFinite() }) {
+            return FloatArray(vector.size)
+        }
         val n = norm(vector)
         if (n < EPSILON || n.isNaN() || n.isInfinite()) {
             return FloatArray(vector.size)
@@ -49,6 +56,9 @@ object VectorMath {
     }
 
     fun l2NormalizeOrNull(vector: FloatArray): FloatArray? {
+        if (vector.any { !it.isFinite() }) {
+            return null
+        }
         val n = norm(vector)
         if (n < EPSILON || n.isNaN() || n.isInfinite()) {
             return null
@@ -58,15 +68,18 @@ object VectorMath {
 
     /**
      * Maps cosine similarity from [-1, 1] to [0, 1].
-     * Returns neutral 0.5f on null, empty, dimension mismatch, or near-zero norm.
+     * Returns neutral 0.5f on null, empty, dimension mismatch, non-finite values, or near-zero norm.
      */
     fun safeCosineSimilarity(v: FloatArray?, u: FloatArray?): Float {
         if (v == null || u == null || v.isEmpty() || v.size != u.size) {
             return NEUTRAL_SIMILARITY
         }
+        if (v.any { !it.isFinite() } || u.any { !it.isFinite() }) {
+            return NEUTRAL_SIMILARITY
+        }
         val nv = norm(v)
         val nu = norm(u)
-        if (nv < EPSILON || nu < EPSILON || nv.isNaN() || nu.isNaN()) {
+        if (nv < EPSILON || nu < EPSILON || !nv.isFinite() || !nu.isFinite()) {
             return NEUTRAL_SIMILARITY
         }
         val cosine = (dot(v, u) / (nv * nu)).coerceIn(-1.0f, 1.0f)
@@ -113,13 +126,14 @@ object VectorMath {
         skipped: FloatArray,
         beta: Float = 0.10f,
     ): FloatArray? {
-        if (current == null || current.size != skipped.size || norm(current) < EPSILON) {
+        if (current == null || current.size != skipped.size) {
             return current
         }
+        val currentNorm = l2NormalizeOrNull(current) ?: return current
         val skippedNorm = l2NormalizeOrNull(skipped) ?: return current
-        val updated = FloatArray(current.size) { i ->
-            current[i] - beta * (skippedNorm[i] - current[i])
+        val updated = FloatArray(currentNorm.size) { i ->
+            currentNorm[i] - beta * (skippedNorm[i] - currentNorm[i])
         }
-        return l2NormalizeOrNull(updated) ?: current
+        return l2NormalizeOrNull(updated) ?: currentNorm
     }
 }

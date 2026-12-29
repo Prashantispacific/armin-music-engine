@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Studio Headphone Band -->
+    <path
+        android:pathData="M 26.2,52.0 C 26.2,31.5 38.6,22.5 54.0,22.5 C 69.4,22.5 81.8,31.5 81.8,52.0"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="4.8" />
+
+    <!-- Armin Hair Silhouette -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 54.0,28.5 C 68.4,28.5 77.2,38.0 77.2,52.0 C 77.2,62.2 73.6,70.8 68.2,75.0 C 67.2,75.8 66.2,74.8 66.4,73.2 C 67.2,67.5 67.4,61.0 66.0,54.8 C 64.5,48.5 60.8,43.0 54.0,39.5 C 47.2,43.0 43.5,48.5 42.0,54.8 C 40.6,61.0 40.8,67.5 41.6,73.2 C 41.8,74.8 40.8,75.8 39.8,75.0 C 34.4,70.8 30.8,62.2 30.8,52.0 C 30.8,38.0 39.6,28.5 54.0,28.5 Z" />
+
+    <!-- Left & Right Earcups -->
+    <group
+        android:pivotX="26.5"
+        android:pivotY="55.1"
+        android:rotation="-4">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M 22.1,49.6 A 4.4,4.4 0 0 1 30.9,49.6 V 60.6 A 4.4,4.4 0 0 1 22.1,60.6 Z" />
+    </group>
+    <group
+        android:pivotX="81.5"
+        android:pivotY="55.1"
+        android:rotation="4">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M 77.1,49.6 A 4.4,4.4 0 0 1 85.9,49.6 V 60.6 A 4.4,4.4 0 0 1 77.1,60.6 Z" />
+    </group>
+
+    <!-- 3-Bar Equalizer -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 45.7,62.9 A 1.9,1.9 0 0 1 49.5,62.9 V 69.6 A 1.9,1.9 0 0 1 45.7,69.6 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 52.1,58.4 A 1.9,1.9 0 0 1 55.9,58.4 V 74.1 A 1.9,1.9 0 0 1 52.1,74.1 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 58.5,62.9 A 1.9,1.9 0 0 1 62.3,62.9 V 69.6 A 1.9,1.9 0 0 1 58.5,69.6 Z" />
+</vector>

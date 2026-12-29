@@ -11,12 +11,19 @@ import com.armin.music.data.db.TasteVectorDao
 import com.armin.music.data.db.TrackDao
 import com.armin.music.data.db.TransitionDao
 import com.armin.music.data.scanner.MediaStoreScanner
+import com.armin.music.data.youtube.YouTubeAudioExtractor
+import com.armin.music.data.youtube.YouTubeMetadataStore
 import com.armin.music.engine.RecommendationEngine
 import com.armin.music.engine.RecommenderRepository
 import com.armin.music.playback.PlaybackController
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext
+
+    val persistenceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val database: ArminDatabase by lazy {
         ArminDatabase.create(appContext)
@@ -47,8 +54,12 @@ class AppContainer(context: Context) {
         )
     }
 
+    val youtubeMetadataStore: YouTubeMetadataStore by lazy {
+        YouTubeMetadataStore(appContext)
+    }
+
     val mediaStoreScanner: MediaStoreScanner by lazy {
-        MediaStoreScanner(appContext, database)
+        MediaStoreScanner(appContext, database, youtubeMetadataStore)
     }
 
     val tasteBackupManager: TasteBackupManager by lazy {
@@ -57,6 +68,10 @@ class AppContainer(context: Context) {
 
     val playbackController: PlaybackController by lazy {
         PlaybackController(appContext)
+    }
+
+    val youTubeAudioExtractor: YouTubeAudioExtractor by lazy {
+        YouTubeAudioExtractor(appContext, youtubeMetadataStore)
     }
 }
 

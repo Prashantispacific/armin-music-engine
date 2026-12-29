@@ -129,6 +129,59 @@ class RecommendationEngineTest {
     }
 
     @Test
+    fun `lower featureVersion track does not downgrade v2 timeBucket or active session`() {
+        val engine = RecommendationEngine()
+        val now = 1_000_000_000L
+        val v2Session = TasteVectorRecord(
+            key = "SESSION",
+            vector = floatArrayOf(0f, 1f, 0f),
+            featureVersion = 2,
+            updatedAt = now,
+        )
+        val v2Bucket = TasteVectorRecord(
+            key = TimeBucket.EVENING.tasteKey,
+            vector = floatArrayOf(0f, 1f, 0f),
+            featureVersion = 2,
+            updatedAt = now,
+        )
+        val v1FallbackVec = floatArrayOf(1f, 0f, 0f, 0f)
+
+        val (nextSession, nextBucket) = engine.updateTasteVectors(
+            currentSession = v2Session,
+            currentBucket = v2Bucket,
+            timeBucket = TimeBucket.EVENING,
+            trackVec = v1FallbackVec,
+            trackFeatureVersion = 1,
+            feedback = FeedbackKind.COMPLETED,
+            isManualPlay = false,
+            nowMs = now + 60_000L,
+        )
+        assertEquals(2, nextSession!!.featureVersion)
+        assertEquals(3, nextSession.vector.size)
+        assertEquals(1f, nextSession.vector[1], 1e-6f)
+
+        assertEquals(2, nextBucket!!.featureVersion)
+        assertEquals(3, nextBucket.vector.size)
+        assertEquals(1f, nextBucket.vector[1], 1e-6f)
+
+        // Once session expires, a new session can start at v1, while v2 timeBucket stays preserved
+        val (restartedSession, preservedBucket) = engine.updateTasteVectors(
+            currentSession = v2Session,
+            currentBucket = v2Bucket,
+            timeBucket = TimeBucket.EVENING,
+            trackVec = v1FallbackVec,
+            trackFeatureVersion = 1,
+            feedback = FeedbackKind.COMPLETED,
+            isManualPlay = true,
+            nowMs = now + 60 * 60_000L,
+        )
+        assertEquals(1, restartedSession!!.featureVersion)
+        assertEquals(4, restartedSession.vector.size)
+        assertEquals(2, preservedBucket!!.featureVersion)
+        assertEquals(3, preservedBucket.vector.size)
+    }
+
+    @Test
     fun `30 day half life decay weights recent events higher and ignores events older than 90 days`() {
         val engine = RecommendationEngine()
         val now = 200L * dayMs
@@ -153,13 +206,27 @@ class RecommendationEngineTest {
         val transitions = listOf(
             TransitionRecord(fromTrackId = 1L, toTrackId = 2L, successCount = 10, skipCount = 0),
             TransitionRecord(fromTrackId = 1L, toTrackId = 3L, successCount = 4, skipCount = 1),
+            TransitionRecord(fromTrackId = 1L, toTrackId = 4L, successCount = 4, skipCount = 0),
+            TransitionRecord(fromTrackId = 1L, toTrackId = 5L, successCount = 0, skipCount = 5),
         )
         assertEquals(1.0f, engine.transitionScore(2L, transitions), 1e-6f)
-        val score3 = engine.transitionScore(3L, transitions)
-        assertEquals((4.1 / 10.1).toFloat(), score3, 1e-5f)
-        // Candidate with 0 transitions does NOT falsely get 1.0 even if track 2 is in activeQueueIds
+        val score4NoSkip = engine.transitionScore(4L, transitions)
+        val score3WithSkip = engine.transitionScore(3L, transitions)
+        assertEquals((4.1 / 10.1).toFloat(), score4NoSkip, 1e-5f)
+        assertEquals(((4.1 / 10.1) * (5.0 / 6.0)).toFloat(), score3WithSkip, 1e-5f)
+        assertTrue(score3WithSkip < score4NoSkip)
+
+        // Candidate with 0 transitions does NOT falsely get 1.0, and repeated skips rank below unseen
         val scoreZero = engine.transitionScore(99L, transitions)
+        val scoreSkippedOnly = engine.transitionScore(5L, transitions)
         assertEquals((0.1 / 10.1).toFloat(), scoreZero, 1e-5f)
+        assertTrue(scoreSkippedOnly < scoreZero)
+
+        // A single noisy transition (1 success, 20 skips) is penalized rather than normalized to 1.0
+        val noisyOnly = listOf(
+            TransitionRecord(fromTrackId = 1L, toTrackId = 7L, successCount = 1, skipCount = 20),
+        )
+        assertEquals((2.0 / 22.0).toFloat(), engine.transitionScore(7L, noisyOnly), 1e-5f)
     }
 
     @Test

@@ -13,6 +13,7 @@ import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import com.armin.music.data.db.TrackEntity
 import com.armin.music.engine.QueueMode
+import com.armin.music.engine.TrackPlayReason
 import com.armin.music.playback.ArminPlaybackService.Companion.toMediaItem
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
@@ -27,6 +28,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 data class QueueItemPreview(
+    val queueIndex: Int,
     val trackId: Long,
     val title: String,
     val artist: String,
@@ -48,6 +50,7 @@ data class PlaybackState(
     val currentQueueIndex: Int = C.INDEX_UNSET,
     val queueMode: QueueMode = QueueMode.LIBRARY,
     val upcomingPreview: List<QueueItemPreview> = emptyList(),
+    val playReason: TrackPlayReason? = null,
     val isConnected: Boolean = false,
 )
 
@@ -114,7 +117,16 @@ class PlaybackController(
         if (tracks.isEmpty() || startIndex !in tracks.indices) return
         val seedId = tracks[startIndex].id
         runWithConnectedPlayer { player ->
-            player.setMediaItems(tracks.map { it.toMediaItem() }, startIndex, 0L)
+            val items = tracks.map { track ->
+                track.toMediaItem(
+                    TrackPlayReason(
+                        mode = mode,
+                        isAlgorithmPick = false,
+                        featureVersion = track.featureVersion,
+                    ),
+                )
+            }
+            player.setMediaItems(items, startIndex, 0L)
             player.prepare()
             player.play()
             sendQueueModeCommand(player, mode, seedId)
@@ -123,8 +135,29 @@ class PlaybackController(
     }
 
     fun startRadioFromTrack(seedTrack: TrackEntity) {
+        val seedReason = TrackPlayReason(
+            mode = QueueMode.RADIO,
+            isAlgorithmPick = false,
+            featureVersion = seedTrack.featureVersion,
+            seedTrackTitle = seedTrack.title,
+        )
         runWithConnectedPlayer { player ->
-            player.setMediaItems(listOf(seedTrack.toMediaItem()), 0, 0L)
+            val currentId = player.currentMediaItem?.mediaId?.toLongOrNull()
+            if (currentId == seedTrack.id) {
+                // Keep the currently playing track running from its current position;
+                // only switch/refresh Radio queue picks after it.
+                sendQueueModeCommand(player, QueueMode.RADIO, seedTrack.id)
+                if (!player.isPlaying) {
+                    if (player.playbackState == Player.STATE_IDLE) {
+                        player.prepare()
+                    }
+                    player.play()
+                }
+                syncFromPlayer(player)
+                return@runWithConnectedPlayer
+            }
+
+            player.setMediaItems(listOf(seedTrack.toMediaItem(seedReason)), 0, 0L)
             player.prepare()
             player.play()
             sendQueueModeCommand(player, QueueMode.RADIO, seedTrack.id)
@@ -132,9 +165,17 @@ class PlaybackController(
         }
     }
 
-    fun startMoodMix(initialTrack: TrackEntity) {
+    fun startMoodMix(
+        initialTrack: TrackEntity,
+        reason: TrackPlayReason? = null,
+    ) {
+        val resolvedReason = reason ?: TrackPlayReason(
+            mode = QueueMode.MOOD_MIX,
+            isAlgorithmPick = true,
+            featureVersion = initialTrack.featureVersion,
+        )
         runWithConnectedPlayer { player ->
-            player.setMediaItems(listOf(initialTrack.toMediaItem()), 0, 0L)
+            player.setMediaItems(listOf(initialTrack.toMediaItem(resolvedReason)), 0, 0L)
             player.prepare()
             player.play()
             sendQueueModeCommand(player, QueueMode.MOOD_MIX, initialTrack.id)
@@ -185,6 +226,27 @@ class PlaybackController(
         _state.value = _state.value.copy(positionMs = clamped)
     }
 
+    fun skipToQueueItem(queueIndex: Int) {
+        val player = controller ?: return
+        if (queueIndex !in 0 until player.mediaItemCount) return
+        if (queueIndex == player.currentMediaItemIndex) {
+            if (!player.isPlaying) {
+                if (player.playbackState == Player.STATE_IDLE) {
+                    player.prepare()
+                }
+                player.play()
+            }
+            return
+        }
+        player.seekToDefaultPosition(queueIndex)
+        if (!player.isPlaying) {
+            if (player.playbackState == Player.STATE_IDLE) {
+                player.prepare()
+            }
+            player.play()
+        }
+    }
+
     private fun sendQueueModeCommand(
         player: MediaController,
         mode: QueueMode,
@@ -230,12 +292,13 @@ class PlaybackController(
 
         val preview = buildList {
             val start = (currentIdx.coerceAtLeast(0))
-            val end = (start + 6).coerceAtMost(count)
+            val end = (start + 15).coerceAtMost(count)
             for (i in start until end) {
                 val item: MediaItem = player.getMediaItemAt(i)
                 val id = item.mediaId.toLongOrNull() ?: continue
                 add(
                     QueueItemPreview(
+                        queueIndex = i,
                         trackId = id,
                         title = item.mediaMetadata.title?.toString().orEmpty(),
                         artist = item.mediaMetadata.artist?.toString().orEmpty(),
@@ -259,6 +322,7 @@ class PlaybackController(
             queueSize = count,
             currentQueueIndex = currentIdx,
             upcomingPreview = preview,
+            playReason = TrackPlayReason.fromExtras(metadata?.extras),
             isConnected = true,
         )
 

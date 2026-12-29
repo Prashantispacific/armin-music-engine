@@ -1,6 +1,7 @@
 package com.armin.music.ui.theme
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -9,6 +10,7 @@ import android.util.LruCache
 import android.util.Size
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
@@ -17,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -27,44 +30,55 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.armin.music.R
+import com.armin.music.data.youtube.YouTubeMetadataStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 import kotlin.math.abs
 
+@Immutable
+data class ArtworkResult(
+    val bitmap: ImageBitmap? = null,
+    val tintColor: Color? = null,
+)
+
 private object AlbumArtCache {
-    private val cache = LruCache<Long, ImageBitmap>(64)
+    private val cache = LruCache<Long, ArtworkResult>(64)
 
-    fun get(trackId: Long): ImageBitmap? = cache.get(trackId)
+    fun get(trackId: Long): ArtworkResult? = cache.get(trackId)
 
-    fun put(trackId: Long, bitmap: ImageBitmap) {
-        cache.put(trackId, bitmap)
+    fun put(trackId: Long, result: ArtworkResult) {
+        cache.put(trackId, result)
     }
 }
 
 private val FallbackTones = listOf(
-    Color(0xFF2B2D36) to Color(0xFF1D1F25),
-    Color(0xFF332B24) to Color(0xFF201C18),
-    Color(0xFF26302E) to Color(0xFF19201F),
-    Color(0xFF2F2833) to Color(0xFF1E1A21),
-    Color(0xFF2D2E25) to Color(0xFF1C1D18),
+    Color(0xFF282828) to Color(0xFF1A1A1A),
+    Color(0xFF2E2722) to Color(0xFF1B1816),
+    Color(0xFF202D29) to Color(0xFF161D1B),
+    Color(0xFF292431) to Color(0xFF19171E),
+    Color(0xFF252932) to Color(0xFF17191E),
 )
 
 @Composable
-fun TrackArtwork(
+fun rememberTrackArtwork(
     trackId: Long?,
     trackUri: String?,
-    modifier: Modifier = Modifier,
-    cornerRadius: Dp = 10.dp,
-    iconSize: Dp = 22.dp,
-) {
+): ArtworkResult {
     val context = LocalContext.current
     val cached = trackId?.let { AlbumArtCache.get(it) }
 
-    val artwork = produceState<ImageBitmap?>(initialValue = cached, key1 = trackId, key2 = trackUri) {
+    return produceState(
+        initialValue = cached ?: ArtworkResult(),
+        key1 = trackId,
+        key2 = trackUri,
+    ) {
         if (trackId == null || trackUri.isNullOrBlank()) {
-            value = null
+            value = ArtworkResult()
             return@produceState
         }
         val existing = AlbumArtCache.get(trackId)
@@ -73,12 +87,20 @@ fun TrackArtwork(
             return@produceState
         }
         val loaded = loadEmbeddedArtwork(context, trackId, trackUri)
-        if (loaded != null) {
-            AlbumArtCache.put(trackId, loaded)
-        }
+        AlbumArtCache.put(trackId, loaded)
         value = loaded
     }.value
+}
 
+@Composable
+fun TrackArtwork(
+    trackId: Long?,
+    trackUri: String?,
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 6.dp,
+    iconSize: Dp = 22.dp,
+) {
+    val artworkResult = rememberTrackArtwork(trackId = trackId, trackUri = trackUri)
     val toneIndex = abs((trackId ?: 0L).toInt()) % FallbackTones.size
     val (topColor, bottomColor) = FallbackTones[toneIndex]
 
@@ -88,9 +110,9 @@ fun TrackArtwork(
             .background(Brush.verticalGradient(listOf(topColor, bottomColor))),
         contentAlignment = Alignment.Center,
     ) {
-        if (artwork != null) {
+        if (artworkResult.bitmap != null) {
             Image(
-                bitmap = artwork,
+                bitmap = artworkResult.bitmap,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -110,26 +132,99 @@ private suspend fun loadEmbeddedArtwork(
     context: Context,
     trackId: Long,
     uriString: String,
-): ImageBitmap? = withContext(Dispatchers.IO) {
-    val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return@withContext null
+): ArtworkResult = withContext(Dispatchers.IO) {
+    val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return@withContext ArtworkResult()
 
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        val thumb = runCatching {
+    val bitmap: Bitmap? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        runCatching {
             context.contentResolver.loadThumbnail(uri, Size(320, 320), null)
         }.getOrNull()
-        if (thumb != null) {
-            return@withContext thumb.asImageBitmap()
-        }
+    } else {
+        null
+    } ?: decodeRetrieverBitmap(context, uri)
+        ?: decodeCachedYouTubeArt(context, trackId)
+
+    if (bitmap == null) {
+        return@withContext ArtworkResult()
     }
 
+    val tint = extractMutedDominantColor(bitmap)
+    ArtworkResult(bitmap = bitmap.asImageBitmap(), tintColor = tint)
+}
+
+private fun decodeCachedYouTubeArt(context: Context, trackId: Long): Bitmap? {
+    val file: File = YouTubeMetadataStore(context).artworkFile(trackId)
+    if (!file.isFile || file.length() == 0L) return null
+    return runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+}
+
+private fun decodeRetrieverBitmap(context: Context, uri: Uri): Bitmap? {
     val retriever = MediaMetadataRetriever()
-    try {
+    return try {
         retriever.setDataSource(context, uri)
-        val bytes = retriever.embeddedPicture ?: return@withContext null
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        val bytes = retriever.embeddedPicture ?: return null
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
     } catch (_: Throwable) {
         null
     } finally {
         runCatching { retriever.release() }
     }
+}
+
+@Composable
+fun ArminBrandMark(
+    modifier: Modifier = Modifier,
+    size: Dp = 32.dp,
+) {
+    val cornerRadius = (size.value * 0.28f).dp
+    Image(
+        painter = painterResource(id = R.drawable.ic_armin_mark),
+        contentDescription = "Armin logo",
+        contentScale = ContentScale.Crop,
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(cornerRadius))
+            .border(1.dp, MusicPalette.SubtleStroke, RoundedCornerShape(cornerRadius)),
+    )
+}
+
+/**
+ * Samples a grid of pixels to produce a rich, dark-safe backdrop tint for Now Playing & MiniPlayer.
+ */
+private fun extractMutedDominantColor(bitmap: Bitmap): Color {
+    val w = bitmap.width
+    val h = bitmap.height
+    if (w <= 0 || h <= 0) return MusicPalette.Surface
+
+    var rSum = 0L
+    var gSum = 0L
+    var bSum = 0L
+    var count = 0L
+    val stepX = (w / 10).coerceAtLeast(1)
+    val stepY = (h / 10).coerceAtLeast(1)
+
+    for (y in stepY until h step stepY) {
+        for (x in stepX until w step stepX) {
+            val px = bitmap.getPixel(x, y)
+            val r = (px shr 16) and 0xFF
+            val g = (px shr 8) and 0xFF
+            val b = px and 0xFF
+            // Skip near-black and near-white pixels so vibrant artwork tones win
+            val maxC = maxOf(r, g, b)
+            val minC = minOf(r, g, b)
+            if (maxC > 35 && minC < 225) {
+                val weight = (maxC - minC) / 16 + 1
+                rSum += r * weight
+                gSum += g * weight
+                bSum += b * weight
+                count += weight
+            }
+        }
+    }
+
+    if (count == 0L) return MusicPalette.Surface
+    val r = (rSum / count).toInt().coerceIn(28, 170)
+    val g = (gSum / count).toInt().coerceIn(28, 170)
+    val b = (bSum / count).toInt().coerceIn(28, 170)
+    return Color(red = r / 255f, green = g / 255f, blue = b / 255f)
 }

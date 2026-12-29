@@ -9,18 +9,33 @@ import androidx.lifecycle.viewModelScope
 import com.armin.music.AppContainer
 import com.armin.music.data.db.TrackDao
 import com.armin.music.data.db.TrackEntity
+import com.armin.music.data.youtube.YouTubeAudioExtractor
+import com.armin.music.engine.HomeGreetingProvider
 import com.armin.music.engine.RecommendationEngine
 import com.armin.music.engine.TimeBucket
 import com.armin.music.playback.PlaybackState
 import com.armin.music.ui.debug.DebugMetricsCalculator
 import com.armin.music.ui.debug.DebugMetricsSnapshot
 import com.armin.music.worker.AnalyzeLibraryWorker
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+data class YouTubeImportUiState(
+    val isDialogOpen: Boolean = false,
+    val url: String = "",
+    val isDownloading: Boolean = false,
+    val completed: Int = 0,
+    val total: Int = 0,
+    val currentFraction: Float = 0f,
+    val statusText: String? = null,
+    val errorText: String? = null,
+)
 
 data class LibraryUiState(
     val allTracks: List<TrackEntity> = emptyList(),
@@ -33,8 +48,12 @@ data class LibraryUiState(
     val scanError: String? = null,
     val backupStatus: String? = null,
     val currentTimeBucket: TimeBucket = TimeBucket.fromTimestamp(System.currentTimeMillis()),
+    val greeting: String = HomeGreetingProvider.greetingFor(System.currentTimeMillis()),
     val debugMetrics: DebugMetricsSnapshot = DebugMetricsSnapshot(),
     val playback: PlaybackState = PlaybackState(),
+    val radioPreviewTracks: List<TrackEntity> = emptyList(),
+    val moodMixPreviewTracks: List<TrackEntity> = emptyList(),
+    val youtubeImport: YouTubeImportUiState = YouTubeImportUiState(),
 )
 
 class LibraryViewModel(
@@ -46,16 +65,17 @@ class LibraryViewModel(
     private val lastSyncStats = MutableStateFlow<TrackDao.SyncStats?>(null)
     private val scanError = MutableStateFlow<String?>(null)
     private val backupStatus = MutableStateFlow<String?>(null)
-
-    private val rediscoveryCutoffMs = System.currentTimeMillis() - RecommendationEngine.FOURTEEN_DAYS_MS
+    private val radioPreviewTracks = MutableStateFlow<List<TrackEntity>>(emptyList())
+    private val moodMixPreviewTracks = MutableStateFlow<List<TrackEntity>>(emptyList())
+    private val youtubeImport = MutableStateFlow(YouTubeImportUiState())
+    private var youtubeImportJob: Job? = null
 
     private val libraryDataFlow = combine(
         container.trackDao.observeAvailableTracks(),
-        container.trackDao.observeRediscoveredTracks(rediscoveryCutoffMs),
         container.trackDao.observeLikedTracks(),
         container.playEventDao.observeAllEvents(),
         searchQuery,
-    ) { allTracks, rediscovered, liked, events, query ->
+    ) { allTracks, liked, events, query ->
         val trimmed = query.trim()
         val filtered = if (trimmed.isEmpty()) {
             allTracks
@@ -66,7 +86,13 @@ class LibraryViewModel(
                     track.album.contains(trimmed, ignoreCase = true)
             }
         }
-        val metrics = DebugMetricsCalculator.compute(allTracks, events)
+        val nowMs = System.currentTimeMillis()
+        val rediscoveryCutoffMs = nowMs - RecommendationEngine.FOURTEEN_DAYS_MS
+        val rediscovered = allTracks
+            .filter { it.lastPlayedAt in 1L..rediscoveryCutoffMs }
+            .sortedBy { it.lastPlayedAt }
+            .take(20)
+        val metrics = DebugMetricsCalculator.compute(allTracks, events, nowMs = nowMs)
         LibrarySnapshot(allTracks, filtered, rediscovered, liked, trimmed, metrics)
     }
 
@@ -77,8 +103,13 @@ class LibraryViewModel(
         scanError,
         backupStatus,
         container.playbackController.state,
+        radioPreviewTracks,
+        moodMixPreviewTracks,
+        youtubeImport,
     ) { values ->
         val snapshot = values[0] as LibrarySnapshot
+        val now = System.currentTimeMillis()
+        @Suppress("UNCHECKED_CAST")
         LibraryUiState(
             allTracks = snapshot.allTracks,
             tracks = snapshot.filteredTracks,
@@ -89,9 +120,13 @@ class LibraryViewModel(
             lastSyncStats = values[2] as TrackDao.SyncStats?,
             scanError = values[3] as String?,
             backupStatus = values[4] as String?,
-            currentTimeBucket = TimeBucket.fromTimestamp(System.currentTimeMillis()),
+            currentTimeBucket = TimeBucket.fromTimestamp(now),
+            greeting = HomeGreetingProvider.greetingFor(now),
             debugMetrics = snapshot.metrics,
             playback = values[5] as PlaybackState,
+            radioPreviewTracks = values[6] as List<TrackEntity>,
+            moodMixPreviewTracks = values[7] as List<TrackEntity>,
+            youtubeImport = values[8] as YouTubeImportUiState,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -123,15 +158,31 @@ class LibraryViewModel(
     }
 
     fun triggerAudioAnalysis() {
-        AnalyzeLibraryWorker.enqueue(getApplication())
-        backupStatus.value = "Background bliss-rs audio analysis scheduled."
+        viewModelScope.launch {
+            val resetCount = container.trackDao.resetFailedAnalysis()
+            AnalyzeLibraryWorker.enqueue(getApplication(), forceReplace = true)
+            backupStatus.value = if (resetCount > 0) {
+                "Retrying $resetCount track(s) + pending songs with bliss-rs..."
+            } else {
+                "Background bliss-rs audio analysis scheduled."
+            }
+        }
     }
 
     fun playTrack(track: TrackEntity) {
-        val currentList = uiState.value.tracks.ifEmpty { uiState.value.allTracks }
-        val index = currentList.indexOfFirst { it.id == track.id }
-        if (index >= 0) {
-            container.playbackController.playTracks(currentList, index)
+        container.playbackController.startRadioFromTrack(track)
+    }
+
+    fun playFromList(tracks: List<TrackEntity>, track: TrackEntity) {
+        container.playbackController.startRadioFromTrack(track)
+    }
+
+    fun playLikedSongs() {
+        val liked = uiState.value.likedTracks
+        if (liked.isNotEmpty()) {
+            container.playbackController.playTracks(liked, 0)
+        } else {
+            startRadio()
         }
     }
 
@@ -150,12 +201,17 @@ class LibraryViewModel(
             val state = uiState.value
             val currentId = state.playback.currentTrackId
             val activeIds = if (currentId != null) setOf(currentId) else emptySet()
-            val picked = container.recommenderRepository.pickNextTrack(
+            val pickedPair = container.recommenderRepository.pickNextTrackWithReason(
                 activeQueueIds = activeIds,
                 mode = com.armin.music.engine.QueueMode.MOOD_MIX,
                 currentTrackId = currentId,
-            ) ?: state.allTracks.firstOrNull() ?: return@launch
-            container.playbackController.startMoodMix(picked)
+            )
+            if (pickedPair != null) {
+                container.playbackController.startMoodMix(pickedPair.first, pickedPair.second)
+            } else {
+                val fallback = state.allTracks.firstOrNull() ?: return@launch
+                container.playbackController.startMoodMix(fallback)
+            }
         }
     }
 
@@ -189,6 +245,139 @@ class LibraryViewModel(
 
     fun seekTo(positionMs: Long) {
         container.playbackController.seekTo(positionMs)
+    }
+
+    fun playQueueItem(queueIndex: Int) {
+        container.playbackController.skipToQueueItem(queueIndex)
+    }
+
+    fun refreshMixPreviews() {
+        viewModelScope.launch {
+            val state = uiState.value
+            val seed = state.playback.currentTrackId?.let { id ->
+                state.allTracks.firstOrNull { it.id == id }
+            } ?: state.likedTracks.firstOrNull() ?: state.allTracks.firstOrNull()
+
+            radioPreviewTracks.value = container.recommenderRepository.previewQueueRecommendations(
+                mode = com.armin.music.engine.QueueMode.RADIO,
+                seedTrackId = seed?.id,
+                limit = 15,
+            )
+            moodMixPreviewTracks.value = container.recommenderRepository.previewQueueRecommendations(
+                mode = com.armin.music.engine.QueueMode.MOOD_MIX,
+                seedTrackId = state.playback.currentTrackId,
+                limit = 15,
+            )
+        }
+    }
+
+    fun openImportDialog(prefillUrl: String? = null) {
+        val current = youtubeImport.value
+        youtubeImport.value = current.copy(
+            isDialogOpen = true,
+            url = prefillUrl ?: current.url,
+            errorText = null,
+        )
+    }
+
+    fun dismissImportDialog() {
+        youtubeImport.value = youtubeImport.value.copy(isDialogOpen = false)
+    }
+
+    fun cancelYouTubeImport(closeDialog: Boolean = false) {
+        youtubeImportJob?.cancel()
+        youtubeImportJob = null
+        youtubeImport.value = youtubeImport.value.copy(
+            isDialogOpen = if (closeDialog) false else youtubeImport.value.isDialogOpen,
+            isDownloading = false,
+            currentFraction = 0f,
+            statusText = "Cancelled",
+            errorText = null,
+        )
+    }
+
+    fun onImportUrlChanged(url: String) {
+        youtubeImport.value = youtubeImport.value.copy(url = url, errorText = null)
+    }
+
+    fun handleSharedText(rawText: String?) {
+        val extracted = YouTubeAudioExtractor.extractUrl(rawText) ?: return
+        youtubeImportJob?.cancel()
+        youtubeImportJob = null
+        youtubeImport.value = YouTubeImportUiState(
+            isDialogOpen = true,
+            url = extracted,
+        )
+        startYouTubeImport(extracted)
+    }
+
+    fun startYouTubeImport(overrideUrl: String? = null) {
+        val state = youtubeImport.value
+        if (state.isDownloading && youtubeImportJob?.isActive == true) return
+        val targetUrl = (overrideUrl ?: state.url).trim()
+        if (targetUrl.isBlank()) {
+            youtubeImport.value = state.copy(errorText = "Paste a YouTube video or playlist URL")
+            return
+        }
+
+        youtubeImportJob?.cancel()
+        youtubeImportJob = viewModelScope.launch {
+            youtubeImport.value = youtubeImport.value.copy(
+                isDownloading = true,
+                completed = 0,
+                total = 1,
+                currentFraction = 0f,
+                statusText = "Connecting...",
+                errorText = null,
+            )
+            try {
+                val summary = container.youTubeAudioExtractor.downloadAudioFromUrl(targetUrl) { progress ->
+                    val pct = (progress.itemFraction * 100f).toInt().coerceIn(0, 100)
+                    val overallFrac = if (progress.total > 0) {
+                        ((progress.completed + progress.itemFraction) / progress.total.toFloat())
+                            .coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+                    val status = if (pct > 0 && progress.completed < progress.total) {
+                        "${progress.completed}/${progress.total}: ${progress.currentTitle} ($pct%)"
+                    } else {
+                        "${progress.completed}/${progress.total}: ${progress.currentTitle}"
+                    }
+                    youtubeImport.value = youtubeImport.value.copy(
+                        completed = progress.completed,
+                        total = progress.total.coerceAtLeast(1),
+                        currentFraction = overallFrac,
+                        statusText = status,
+                    )
+                }
+                container.mediaStoreScanner.scanAndSync()
+                container.recommenderRepository.ensureFallbackFeatures()
+                AnalyzeLibraryWorker.enqueue(getApplication())
+
+                val message = buildString {
+                    append("Added ${summary.downloadedCount} track")
+                    if (summary.downloadedCount != 1) append("s")
+                    if (summary.skippedCount > 0) append(" (${summary.skippedCount} already in library)")
+                    if (summary.failedCount > 0) append(" · ${summary.failedCount} failed")
+                }
+                youtubeImport.value = youtubeImport.value.copy(
+                    isDownloading = false,
+                    currentFraction = 1f,
+                    statusText = message,
+                    errorText = null,
+                )
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (err: Throwable) {
+                youtubeImport.value = youtubeImport.value.copy(
+                    isDownloading = false,
+                    currentFraction = 0f,
+                    statusText = null,
+                    errorText = err.localizedMessage ?: "Failed to extract audio from URL",
+                )
+            }
+        }
     }
 
     fun exportBackup(uri: Uri) {

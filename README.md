@@ -1,0 +1,63 @@
+# Armin
+
+An **offline-first Android music player** with an **on-device recommendation engine** and built-in **YouTube audio importing** — no cloud account, no ads, and zero tracking.
+
+Armin listens to your acoustic taste (`bliss-rs` + `MediaCodec` WAV fallback), time-of-day habits, and song-to-song transitions to keep the queue feeling right, while letting you pull new songs straight from YouTube whenever you want.
+
+---
+
+## Everyday Use Cases
+
+### 1. Play Your Offline Library Effortlessly
+Open Armin and your local audio tracks are automatically scanned (`MediaStore`). Browse **Home**, **Search**, or **Library**, switch filter chips (**All**, **Liked**, **Rediscovered**, **Recent**), or view curated previews before hitting play.
+
+### 2. Import Songs or Playlists from YouTube (`+` or Share)
+- **Inside Armin**: Tap **`+`** in the top bar, paste any YouTube video or playlist URL, watch live download progress, and hit **Cancel / Cut** anytime if you change your mind.
+- **From YouTube / Browser**: Tap **Share → Armin** on any video or playlist link to grab the audio directly into `Music/Armin` with its title, artist, and thumbnail artwork automatically saved.
+- **Auto-Processing**: Newly imported songs are scanned, tagged, assigned fallback features, and queued for full `bliss-rs` acoustic analysis automatically in the background.
+
+### 3. Adaptive Radio & Time-of-Day Mixes
+- Tap any track, **Armin Radio**, or your current time mix (**Morning / Afternoon / Evening / Late Night Mix**) to start an adaptive queue.
+- **Reads the room**: Completes and replays strengthen the active 45-minute session (`α = 0.35`); early skips (`< 20s` or `< 20%`) steer the queue away (`β = 0.10`) and refresh upcoming tracks immediately.
+- **Rediscovery (`80/20`)**: Periodically resurfaces well-liked tracks you haven't heard in 14+ days while filtering out songs you repeatedly skip.
+- **Never stalls**: Cycles smoothly even on tiny libraries or past the end of your full catalog.
+
+### 4. Inspect *Why* Any Song Is Playing (`ⓘ`)
+Tap the compact **`ⓘ`** button on the **Now Playing** screen to view the live score breakdown behind that pick:
+- Session similarity, Time-of-day match, Markov transition flow, Long-term decayed affinity, Style match, Skip penalty, Rediscovery tag, and whether `v2 bliss-rs` or `v1 metadata` features scored it.
+
+### 5. Track Listening Time & Back Up Your Taste
+Open **Settings** to see:
+- **Daily & 7-Day Listening Time** charted cleanly in green (`Mon`–`Today`).
+- **`bliss-rs` Audio Analysis Coverage** (`X of Y songs analyzed`) with a manual retry option if any local file fails native decoding.
+- **Taste Backup Export / Import (`.json`)** via Android's document picker so you never lose your likes, play counts, transitions, or taste vectors when switching phones.
+
+---
+
+## Quick Start (Build & Install)
+
+### Prerequisites
+- JDK 17+
+- Android SDK (`minSdk 26`, `targetSdk 35`, `compileSdk 35`)
+
+### Build & Run Tests (Windows PowerShell)
+```powershell
+$env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
+
+# Run all 30 unit & stress tests + build Armin-v0.1.0-debug.apk
+.\gradlew.bat testDebugUnitTest assembleDebug
+
+# Build minified release APK (Armin-v0.1.0-release.apk)
+.\gradlew.bat assembleRelease
+```
+
+### Install on a USB-Connected Android Phone
+```powershell
+& "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" install -r "app\build\outputs\apk\debug\Armin-v0.1.0-debug.apk"
+```
+
+---
+
+## Documentation
+- **[DESIGN.md](DESIGN.md)** — Brand mark, color palette, typography, navigation, and UI/UX guidelines.
+- **[GEMINI.md](GEMINI.md)** — Developer & coding-agent reference covering Room schema, recommendation math, playback queue safety, and native Rust audio setup.

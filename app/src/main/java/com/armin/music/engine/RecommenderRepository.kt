@@ -75,6 +75,7 @@ class RecommenderRepository(
                     timeBucket = timeBucket.tasteKey,
                     completionRatio = completionRatio,
                     weight = feedback.weight,
+                    listenedMs = snapshot.listenedMs.coerceAtLeast(0L),
                 ),
             )
 
@@ -84,10 +85,11 @@ class RecommenderRepository(
                 lastPlayedAt = nowMs,
                 playIncrement = if (isEarlySkip) 0 else 1,
                 skipIncrement = if (isEarlySkip) 1 else 0,
+                updateLastPlayed = !isEarlySkip,
             )
 
             val prevId = snapshot.prevTrackId
-            if (prevId != null && prevId != track.id) {
+            if (prevId != null && prevId != track.id && feedback != RecommendationEngine.FeedbackKind.MID_SKIP) {
                 transitionDao.recordTransition(
                     fromTrackId = prevId,
                     toTrackId = track.id,
@@ -112,26 +114,37 @@ class RecommenderRepository(
     ) = withContext(Dispatchers.IO) {
         feedbackMutex.withLock {
             val track = trackDao.getTrackById(trackId) ?: return@withLock
+            if (track.isLiked == liked) return@withLock
             trackDao.setLiked(trackId, liked)
             if (liked) {
-                val timeBucket = TimeBucket.fromTimestamp(nowMs)
-                playEventDao.insert(
-                    PlayEventEntity(
-                        trackId = track.id,
-                        prevTrackId = null,
-                        timestamp = nowMs,
-                        timeBucket = timeBucket.tasteKey,
-                        completionRatio = 1.0f,
-                        weight = RecommendationEngine.FeedbackKind.LIKED.weight,
-                    ),
+                val recentEvents = playEventDao.getRecentEventsForTrack(
+                    trackId = track.id,
+                    sinceTimestamp = nowMs - LIKE_COOLDOWN_MS,
                 )
-                applyTasteUpdate(
-                    track = track,
-                    timeBucket = timeBucket,
-                    feedback = RecommendationEngine.FeedbackKind.LIKED,
-                    isManualPlay = true,
-                    nowMs = nowMs,
-                )
+                val alreadyBoostedRecently = recentEvents.any {
+                    it.weight == RecommendationEngine.FeedbackKind.LIKED.weight
+                }
+                if (!alreadyBoostedRecently) {
+                    val timeBucket = TimeBucket.fromTimestamp(nowMs)
+                    playEventDao.insert(
+                        PlayEventEntity(
+                            trackId = track.id,
+                            prevTrackId = null,
+                            timestamp = nowMs,
+                            timeBucket = timeBucket.tasteKey,
+                            completionRatio = 1.0f,
+                            weight = RecommendationEngine.FeedbackKind.LIKED.weight,
+                            listenedMs = 0L,
+                        ),
+                    )
+                    applyTasteUpdate(
+                        track = track,
+                        timeBucket = timeBucket,
+                        feedback = RecommendationEngine.FeedbackKind.LIKED,
+                        isManualPlay = true,
+                        nowMs = nowMs,
+                    )
+                }
             }
         }
     }
@@ -145,6 +158,11 @@ class RecommenderRepository(
             val vec = VectorMath.toFloatArray(track.featureVec) ?: return@withLock
             val norm = VectorMath.l2NormalizeOrNull(vec) ?: return@withLock
             if (track.featureVersion <= 0) return@withLock
+            val currentSession = tasteVectorDao.getByKey(TasteVectorEntity.KEY_SESSION)?.toRecord()
+            val activeHigherSession = currentSession != null &&
+                !engine.isSessionExpired(currentSession, nowMs) &&
+                track.featureVersion < currentSession.featureVersion
+            if (activeHigherSession) return@withLock
             tasteVectorDao.upsert(
                 TasteVectorEntity(
                     key = TasteVectorEntity.KEY_SESSION,
@@ -160,8 +178,23 @@ class RecommenderRepository(
         activeQueueIds: Set<Long>,
         mode: QueueMode,
         currentTrackId: Long?,
+        queuedTailTrackIds: List<Long> = emptyList(),
         nowMs: Long = System.currentTimeMillis(),
-    ): TrackEntity? = withContext(Dispatchers.Default) {
+    ): TrackEntity? = pickNextTrackWithReason(
+        activeQueueIds = activeQueueIds,
+        mode = mode,
+        currentTrackId = currentTrackId,
+        queuedTailTrackIds = queuedTailTrackIds,
+        nowMs = nowMs,
+    )?.first
+
+    suspend fun pickNextTrackWithReason(
+        activeQueueIds: Set<Long>,
+        mode: QueueMode,
+        currentTrackId: Long?,
+        queuedTailTrackIds: List<Long> = emptyList(),
+        nowMs: Long = System.currentTimeMillis(),
+    ): Pair<TrackEntity, TrackPlayReason>? = withContext(Dispatchers.Default) {
         val availableEntities = trackDao.getAvailableTracks()
         if (availableEntities.isEmpty()) return@withContext null
 
@@ -169,18 +202,158 @@ class RecommenderRepository(
         val candidates = availableEntities.map { it.toCandidate() }
         val currentCandidate = currentTrackId?.let { entityById[it]?.toCandidate() }
 
-        val recentPlayed = trackDao.getRecentPlayedTracks(limit = 20).map { it.toCandidate() }
+        val context = loadScoringContext(
+            entityById = entityById,
+            candidates = candidates,
+            anchorTrackId = currentTrackId,
+            queuedTailTrackIds = queuedTailTrackIds,
+            nowMs = nowMs,
+        )
+
+        val sessionTaste = if (mode == QueueMode.MOOD_MIX) {
+            // In Mood Mix mode, fall back to TimeBucket taste whenever SESSION isn't active.
+            context.activeSessionTaste ?: context.timeBucketTaste
+        } else {
+            context.activeSessionTaste
+        }
+
+        val pickResult = engine.pickNext(
+            RecommendationEngine.RecommendationInput(
+                candidates = candidates,
+                activeQueueIds = activeQueueIds,
+                recentPlayedTracks = context.recentPlayed,
+                currentTrack = currentCandidate,
+                sessionTaste = sessionTaste,
+                timeBucketTaste = context.timeBucketTaste,
+                recentEvents90d = context.events90d,
+                transitionsFromPrev = context.transitions,
+                nowMs = nowMs,
+            ),
+        ) ?: return@withContext null
+
+        val selectedEntity = entityById[pickResult.selected.id] ?: return@withContext null
+        val scored = pickResult.scoredCandidates.firstOrNull { it.track.id == selectedEntity.id }
+        val reason = TrackPlayReason(
+            mode = mode,
+            isAlgorithmPick = true,
+            totalScore = scored?.score ?: 0f,
+            sessionSimilarity = scored?.sessionSimilarity ?: VectorMath.NEUTRAL_SIMILARITY,
+            timeSimilarity = scored?.timeSimilarity ?: VectorMath.NEUTRAL_SIMILARITY,
+            transitionScore = scored?.transitionScore ?: 0f,
+            positiveAffinity = scored?.positiveAffinity ?: 0f,
+            skipPenalty = scored?.skipPenalty ?: 0f,
+            metaSimilarity = scored?.metaSimilarity ?: 0f,
+            usedRediscovery = pickResult.usedRediscovery,
+            usedFallback = pickResult.usedFallback,
+            featureVersion = selectedEntity.featureVersion,
+            seedTrackTitle = currentTrackId?.let { entityById[it]?.title },
+        )
+        selectedEntity to reason
+    }
+
+    suspend fun previewQueueRecommendations(
+        mode: QueueMode,
+        seedTrackId: Long? = null,
+        limit: Int = 15,
+        nowMs: Long = System.currentTimeMillis(),
+    ): List<TrackEntity> = withContext(Dispatchers.Default) {
+        val availableEntities = trackDao.getAvailableTracks()
+        if (availableEntities.isEmpty()) return@withContext emptyList()
+
+        val entityById = availableEntities.associateBy { it.id }
+        val candidates = availableEntities.map { it.toCandidate() }
+        val seedTrack = seedTrackId?.let { entityById[it] }
+        val currentCandidate = seedTrack?.toCandidate()
+
+        val context = loadScoringContext(
+            entityById = entityById,
+            candidates = candidates,
+            anchorTrackId = seedTrackId,
+            queuedTailTrackIds = emptyList(),
+            nowMs = nowMs,
+        )
+
+        val seedTaste = if (mode == QueueMode.RADIO && seedTrack != null && seedTrack.featureVersion > 0) {
+            VectorMath.toFloatArray(seedTrack.featureVec)?.let { vec ->
+                VectorMath.l2NormalizeOrNull(vec)?.let { norm ->
+                    RecommendationEngine.TasteVectorRecord(
+                        key = TasteVectorEntity.KEY_SESSION,
+                        vector = norm,
+                        featureVersion = seedTrack.featureVersion,
+                        updatedAt = nowMs,
+                    )
+                }
+            }
+        } else {
+            null
+        }
+        val activeSessionTaste = seedTaste ?: context.activeSessionTaste
+        val sessionTaste = if (mode == QueueMode.MOOD_MIX) {
+            activeSessionTaste ?: context.timeBucketTaste
+        } else {
+            activeSessionTaste
+        }
+
+        val scored = engine.scoreCandidates(
+            RecommendationEngine.RecommendationInput(
+                candidates = candidates,
+                activeQueueIds = if (seedTrackId != null) setOf(seedTrackId) else emptySet(),
+                recentPlayedTracks = context.recentPlayed,
+                currentTrack = currentCandidate,
+                sessionTaste = sessionTaste,
+                timeBucketTaste = context.timeBucketTaste,
+                recentEvents90d = context.events90d,
+                transitionsFromPrev = context.transitions,
+                nowMs = nowMs,
+            ),
+        )
+
+        buildList {
+            if (seedTrack != null) add(seedTrack)
+            for (sc in scored) {
+                if (size >= limit) break
+                entityById[sc.track.id]?.let { add(it) }
+            }
+        }
+    }
+
+    private suspend fun loadScoringContext(
+        entityById: Map<Long, TrackEntity>,
+        candidates: List<RecommendationEngine.TrackCandidate>,
+        anchorTrackId: Long?,
+        queuedTailTrackIds: List<Long>,
+        nowMs: Long,
+    ): ScoringContext {
+        val candidateById = candidates.associateBy { it.id }
         val since90d = nowMs - RecommendationEngine.NINETY_DAYS_MS
-        val events90d = playEventDao.getEventsSince(since90d).map {
+        val rawEvents90d = playEventDao.getEventsSince(since90d)
+        val events90d = rawEvents90d.map {
             RecommendationEngine.PlayEventRecord(
                 trackId = it.trackId,
                 timestamp = it.timestamp,
                 weight = it.weight,
             )
         }
+        // Build recent-played cooldown list from playback events (including early skips)
+        // merged with TrackEntity.lastPlayedAt (e.g. after backup restore), most recent first.
+        val recentEventTracks = rawEvents90d
+            .asSequence()
+            .filter { it.weight != RecommendationEngine.FeedbackKind.LIKED.weight }
+            .mapNotNull { event -> candidateById[event.trackId]?.let { event.timestamp to it } }
+            .distinctBy { it.second.id }
+            .take(20)
+            .toList()
+        val recentTrackFallback = trackDao.getRecentPlayedTracks(limit = 20)
+            .mapNotNull { entity -> candidateById[entity.id]?.let { entity.lastPlayedAt to it } }
+        val virtualRecent = queuedTailTrackIds.mapNotNull { candidateById[it] }
+        val recentPlayed = (virtualRecent + (recentEventTracks + recentTrackFallback)
+            .sortedByDescending { it.first }
+            .map { it.second })
+            .distinctBy { it.id }
+            .take(20)
 
-        val transitions = if (currentTrackId != null) {
-            transitionDao.getTransitionsFrom(currentTrackId).map {
+        val transitions = if (anchorTrackId != null) {
+            transitionDao.getTransitionsFrom(anchorTrackId).map {
                 RecommendationEngine.TransitionRecord(
                     fromTrackId = it.fromTrackId,
                     toTrackId = it.toTrackId,
@@ -195,30 +368,25 @@ class RecommenderRepository(
         val timeBucket = TimeBucket.fromTimestamp(nowMs)
         val sessionTasteEntity = tasteVectorDao.getByKey(TasteVectorEntity.KEY_SESSION)
         val timeBucketEntity = tasteVectorDao.getByKey(timeBucket.tasteKey)
-
-        val sessionTaste = if (mode == QueueMode.MOOD_MIX) {
-            // In Mood Mix mode, emphasize the TimeBucket vector if SESSION isn't active
-            sessionTasteEntity?.toRecord() ?: timeBucketEntity?.toRecord()
-        } else {
-            sessionTasteEntity?.toRecord()
+        val activeSessionTaste = sessionTasteEntity?.toRecord()?.takeUnless {
+            engine.isSessionExpired(it, nowMs)
         }
-
-        val pickResult = engine.pickNext(
-            RecommendationEngine.RecommendationInput(
-                candidates = candidates,
-                activeQueueIds = activeQueueIds,
-                recentPlayedTracks = recentPlayed,
-                currentTrack = currentCandidate,
-                sessionTaste = sessionTaste,
-                timeBucketTaste = timeBucketEntity?.toRecord(),
-                recentEvents90d = events90d,
-                transitionsFromPrev = transitions,
-                nowMs = nowMs,
-            ),
-        ) ?: return@withContext null
-
-        entityById[pickResult.selected.id]
+        return ScoringContext(
+            events90d = events90d,
+            recentPlayed = recentPlayed,
+            transitions = transitions,
+            activeSessionTaste = activeSessionTaste,
+            timeBucketTaste = timeBucketEntity?.toRecord(),
+        )
     }
+
+    private data class ScoringContext(
+        val events90d: List<RecommendationEngine.PlayEventRecord>,
+        val recentPlayed: List<RecommendationEngine.TrackCandidate>,
+        val transitions: List<RecommendationEngine.TransitionRecord>,
+        val activeSessionTaste: RecommendationEngine.TasteVectorRecord?,
+        val timeBucketTaste: RecommendationEngine.TasteVectorRecord?,
+    )
 
     private suspend fun applyTasteUpdate(
         track: TrackEntity,
@@ -285,5 +453,9 @@ class RecommenderRepository(
             featureVersion = featureVersion,
             updatedAt = updatedAt,
         )
+    }
+
+    companion object {
+        private const val LIKE_COOLDOWN_MS = 24L * 60L * 60L * 1000L
     }
 }

@@ -15,14 +15,17 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.CommandButton
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import com.armin.music.ArminApplication
 import com.armin.music.MainActivity
+import com.armin.music.R
 import com.armin.music.data.db.TrackEntity
 import com.armin.music.engine.QueueMode
+import com.armin.music.engine.TrackPlayReason
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
@@ -43,13 +46,24 @@ class ArminPlaybackService : MediaSessionService() {
     private var exoPlayer: ExoPlayer? = null
     private var playbackTracker: PlaybackTracker? = null
     private var queueMode: QueueMode = QueueMode.LIBRARY
+    @Volatile
+    private var queueGeneration: Long = 0L
 
     override fun onCreate() {
         super.onCreate()
+        setMediaNotificationProvider(
+            DefaultMediaNotificationProvider(this).apply {
+                setSmallIcon(R.drawable.ic_stat_armin)
+            },
+        )
 
         val container = (application as ArminApplication).container
         val recommenderRepo = container.recommenderRepository
-        val tracker = PlaybackTracker(recommenderRepo, serviceScope)
+        val tracker = PlaybackTracker(
+            recommenderRepository = recommenderRepo,
+            scope = serviceScope,
+            persistenceScope = container.persistenceScope,
+        )
         playbackTracker = tracker
 
         val audioAttributes = AudioAttributes.Builder()
@@ -94,14 +108,19 @@ class ArminPlaybackService : MediaSessionService() {
 
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                     val trackId = mediaItem?.mediaId?.toLongOrNull()
-                    val duration = rawPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+                    val fallbackDuration = mediaItem?.mediaMetadata?.extras
+                        ?.getLong(EXTRA_DURATION_MS, 0L)
+                        ?.takeIf { it > 0L } ?: 0L
+                    val duration = rawPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L }
+                        ?: fallbackDuration
+                    val gen = queueGeneration
                     tracker.onMediaItemTransition(
                         trackId = trackId,
                         durationMs = duration,
                         isPlaying = rawPlayer.isPlaying,
                         reason = reason,
                         afterFlush = {
-                            prefetchUpcomingIfNeeded(rawPlayer, recommenderRepo)
+                            prefetchUpcomingIfNeeded(rawPlayer, recommenderRepo, gen)
                         },
                     )
                 }
@@ -172,21 +191,35 @@ class ArminPlaybackService : MediaSessionService() {
         tracker: PlaybackTracker,
         recommenderRepo: com.armin.music.engine.RecommenderRepository,
     ) {
-        val nextIndex = rawPlayer.nextMediaItemIndex
+        val timeline = rawPlayer.currentTimeline
+        val curIdx = rawPlayer.currentMediaItemIndex
+        val nextIndex = if (!timeline.isEmpty && curIdx != C.INDEX_UNSET) {
+            timeline.getNextWindowIndex(curIdx, Player.REPEAT_MODE_OFF, rawPlayer.shuffleModeEnabled)
+        } else {
+            C.INDEX_UNSET
+        }
         val nextItem = if (nextIndex != C.INDEX_UNSET && nextIndex < rawPlayer.mediaItemCount) {
             rawPlayer.getMediaItemAt(nextIndex)
         } else {
             null
         }
         val nextId = nextItem?.mediaId?.toLongOrNull()
+        val nextDurationMs = nextItem?.mediaMetadata?.extras
+            ?.getLong(EXTRA_DURATION_MS, 0L)
+            ?.takeIf { it > 0L } ?: 0L
+
+        if (nextItem != null && queueMode != QueueMode.LIBRARY && rawPlayer.mediaItemCount > nextIndex + 1) {
+            rawPlayer.removeMediaItems(nextIndex + 1, rawPlayer.mediaItemCount)
+        }
+        val gen = ++queueGeneration
 
         tracker.flushManualSkipAndRun(
             nextTrackId = nextId,
-            nextDurationMs = 0L,
+            nextDurationMs = nextDurationMs,
             isPlaying = rawPlayer.isPlaying,
         ) {
-            prefetchUpcomingIfNeeded(rawPlayer, recommenderRepo)
-            if (nextId == null && queueMode != QueueMode.LIBRARY && rawPlayer.hasNextMediaItem()) {
+            prefetchUpcomingIfNeeded(rawPlayer, recommenderRepo, gen)
+            if (nextId == null && queueMode != QueueMode.LIBRARY && gen == queueGeneration && rawPlayer.hasNextMediaItem()) {
                 rawPlayer.seekToNextMediaItem()
                 rawPlayer.play()
             }
@@ -204,67 +237,98 @@ class ArminPlaybackService : MediaSessionService() {
         recommenderRepo: com.armin.music.engine.RecommenderRepository,
     ) {
         queueMode = newMode
+        val gen = ++queueGeneration
         mediaSession?.setSessionExtras(bundleOf(EXTRA_QUEUE_MODE to newMode.name))
         if (newMode != QueueMode.LIBRARY) {
+            if (newMode == QueueMode.RADIO && seedTrackId != null) {
+                val curIdx = rawPlayer.currentMediaItemIndex
+                val curId = rawPlayer.currentMediaItem?.mediaId?.toLongOrNull()
+                if (curId == seedTrackId && curIdx >= 0 && rawPlayer.mediaItemCount > curIdx + 1) {
+                    rawPlayer.removeMediaItems(curIdx + 1, rawPlayer.mediaItemCount)
+                }
+            }
             serviceScope.launch {
                 if (newMode == QueueMode.RADIO && seedTrackId != null) {
                     recommenderRepo.seedSessionFromTrack(seedTrackId)
                 }
-                prefetchUpcomingIfNeeded(rawPlayer, recommenderRepo)
+                prefetchUpcomingIfNeeded(rawPlayer, recommenderRepo, gen)
             }
         }
     }
 
     /**
      * Prefetches tracks on Dispatchers.Default whenever <= 2 upcoming items remain in Radio or Mood Mix mode.
-     * Always excludes activeQueueIds from candidates.
+     * Excludes current + upcoming queue items, chains Markov transitions along the queue tail,
+     * and trims ancient played history so ExoPlayer memory and looping stay healthy indefinitely.
      */
     private suspend fun prefetchUpcomingIfNeeded(
         rawPlayer: ExoPlayer,
         recommenderRepo: com.armin.music.engine.RecommenderRepository,
+        expectedGeneration: Long = queueGeneration,
     ) {
-        if (queueMode == QueueMode.LIBRARY) return
+        if (queueMode == QueueMode.LIBRARY || expectedGeneration != queueGeneration) return
         prefetchMutex.withLock {
-            while (true) {
+            while (expectedGeneration == queueGeneration && queueMode != QueueMode.LIBRARY) {
                 val snapshot = withContext(Dispatchers.Main.immediate) {
+                    var currentIndex = rawPlayer.currentMediaItemIndex.coerceAtLeast(0)
+                    if (currentIndex > MAX_PAST_QUEUE_ITEMS) {
+                        val trimCount = currentIndex - MAX_PAST_QUEUE_ITEMS
+                        rawPlayer.removeMediaItems(0, trimCount)
+                        currentIndex = rawPlayer.currentMediaItemIndex.coerceAtLeast(0)
+                    }
                     val count = rawPlayer.mediaItemCount
-                    val currentIndex = rawPlayer.currentMediaItemIndex.coerceAtLeast(0)
                     val remainingUpcoming = if (count == 0) 0 else (count - 1 - currentIndex).coerceAtLeast(0)
-                    val activeIds = (0 until count).mapNotNull { idx ->
+                    val activeWindowIds = (currentIndex until count).mapNotNull { idx ->
                         rawPlayer.getMediaItemAt(idx).mediaId.toLongOrNull()
-                    }.toSet()
-                    val currentTrackId = rawPlayer.currentMediaItem?.mediaId?.toLongOrNull()
-                    Triple(remainingUpcoming, activeIds, currentTrackId)
+                    }
+                    val tailAnchorId = activeWindowIds.lastOrNull()
+                    val tailCooldownOrder = activeWindowIds.asReversed()
+                    Quad(remainingUpcoming, activeWindowIds.toSet(), tailAnchorId, tailCooldownOrder)
                 }
 
-                val (remainingUpcoming, activeIds, currentTrackId) = snapshot
+                val (remainingUpcoming, activeIds, tailAnchorId, tailCooldownOrder) = snapshot
                 if (remainingUpcoming > PREFETCH_THRESHOLD) break
 
-                val nextTrack = recommenderRepo.pickNextTrack(
+                val (nextTrack, reason) = recommenderRepo.pickNextTrackWithReason(
                     activeQueueIds = activeIds,
                     mode = queueMode,
-                    currentTrackId = currentTrackId,
+                    currentTrackId = tailAnchorId,
+                    queuedTailTrackIds = tailCooldownOrder,
                 ) ?: break
 
-                withContext(Dispatchers.Main.immediate) {
-                    // Double-check against active queue on Main before appending
+                if (expectedGeneration != queueGeneration || queueMode == QueueMode.LIBRARY) break
+
+                val added = withContext(Dispatchers.Main.immediate) {
+                    if (expectedGeneration != queueGeneration || queueMode == QueueMode.LIBRARY) {
+                        return@withContext false
+                    }
                     val currentCount = rawPlayer.mediaItemCount
-                    val alreadyInQueue = (0 until currentCount).any { idx ->
+                    val startIdx = rawPlayer.currentMediaItemIndex.coerceAtLeast(0)
+                    val alreadyUpcoming = (startIdx until currentCount).any { idx ->
                         rawPlayer.getMediaItemAt(idx).mediaId.toLongOrNull() == nextTrack.id
                     }
-                    if (!alreadyInQueue || currentCount == 0) {
-                        rawPlayer.addMediaItem(nextTrack.toMediaItem())
+                    if (!alreadyUpcoming || currentCount == 0) {
+                        rawPlayer.addMediaItem(nextTrack.toMediaItem(reason))
                         if (rawPlayer.playbackState == Player.STATE_IDLE && rawPlayer.mediaItemCount > 0) {
                             rawPlayer.prepare()
                         }
+                        true
+                    } else {
+                        false
                     }
                 }
 
-                // Prevent infinite loop if library had 1 song and fallback returned it already in queue
-                if (activeIds.contains(nextTrack.id)) break
+                if (!added || activeIds.contains(nextTrack.id)) break
             }
         }
     }
+
+    private data class Quad<A, B, C, D>(
+        val first: A,
+        val second: B,
+        val third: C,
+        val fourth: D,
+    )
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
         return mediaSession
@@ -283,7 +347,6 @@ class ArminPlaybackService : MediaSessionService() {
             player.release()
             release()
         }
-        exoPlayer?.release()
         exoPlayer = null
         mediaSession = null
         serviceScope.cancel()
@@ -292,17 +355,23 @@ class ArminPlaybackService : MediaSessionService() {
 
     companion object {
         const val PREFETCH_THRESHOLD = 2
+        const val MAX_PAST_QUEUE_ITEMS = 25
         const val CMD_SET_QUEUE_MODE = "com.armin.music.CMD_SET_QUEUE_MODE"
         const val CMD_TOGGLE_REPEAT_ONE = "com.armin.music.CMD_TOGGLE_REPEAT_ONE"
         const val ARG_QUEUE_MODE = "queue_mode"
         const val ARG_SEED_TRACK_ID = "seed_track_id"
         const val EXTRA_QUEUE_MODE = "extra_queue_mode"
+        private const val EXTRA_DURATION_MS = "extra_duration_ms"
 
-        fun TrackEntity.toMediaItem(): MediaItem {
+        fun TrackEntity.toMediaItem(reason: TrackPlayReason? = null): MediaItem {
+            val extras = bundleOf(EXTRA_DURATION_MS to durationMs).apply {
+                reason?.let { putAll(it.toExtras()) }
+            }
             val metadata = MediaMetadata.Builder()
                 .setTitle(title)
                 .setArtist(artist)
                 .setAlbumTitle(album)
+                .setExtras(extras)
                 .build()
 
             return MediaItem.Builder()

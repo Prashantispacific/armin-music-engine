@@ -28,6 +28,12 @@ class AnalyzeLibraryWorker(
         val trackDao = container.trackDao
         val analyzer: AudioAnalyzer = container.blissAudioAnalyzer
 
+        val prefs = applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean(KEY_WAV_FALLBACK_RETRY_V1, false)) {
+            trackDao.resetFailedAnalysis()
+            prefs.edit().putBoolean(KEY_WAV_FALLBACK_RETRY_V1, true).apply()
+        }
+
         while (!isStopped) {
             val batch = trackDao.getPendingAnalysisTracks(
                 targetVersion = TrackEntity.FEATURE_VERSION_BLISS,
@@ -69,8 +75,10 @@ class AnalyzeLibraryWorker(
         const val MAX_ATTEMPTS = 2
         private const val INTER_TRACK_DELAY_MS = 150L
         private const val PLAY_EVENT_RETENTION_DAYS = 180L
+        private const val PREFS_NAME = "armin_analysis_prefs"
+        private const val KEY_WAV_FALLBACK_RETRY_V1 = "wav_fallback_retry_v1"
 
-        fun enqueue(context: Context) {
+        fun enqueue(context: Context, forceReplace: Boolean = false) {
             val constraints = Constraints.Builder()
                 .setRequiresBatteryNotLow(true)
                 .build()
@@ -79,7 +87,7 @@ class AnalyzeLibraryWorker(
                 .build()
             WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
                 UNIQUE_WORK_NAME,
-                ExistingWorkPolicy.KEEP,
+                if (forceReplace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
                 request,
             )
         }

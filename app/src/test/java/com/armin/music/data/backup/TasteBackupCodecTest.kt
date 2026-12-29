@@ -44,6 +44,19 @@ class TasteBackupCodecTest {
                     skipCount = 0,
                 ),
             ),
+            playEvents = listOf(
+                PlayEventBackup(
+                    trackUri = "content://media/external/audio/media/42",
+                    trackTitle = "Track \"Quoted\"\nLine",
+                    trackArtist = "Artist \\ One",
+                    trackDurationMs = 215_000L,
+                    timestamp = 1_749_999_500_000L,
+                    timeBucket = "EVENING",
+                    completionRatio = 0.92f,
+                    weight = 3.0f,
+                    listenedMs = 198_000L,
+                ),
+            ),
         )
 
         val encoded = TasteBackupCodec.encode(original)
@@ -62,5 +75,17 @@ class TasteBackupCodecTest {
         assertEquals(7, decoded.tracks.first().playCount)
         assertEquals(1, decoded.transitions.size)
         assertEquals(4, decoded.transitions.first().successCount)
+        assertEquals(1, decoded.playEvents.size)
+        assertEquals("EVENING", decoded.playEvents.first().timeBucket)
+        assertEquals(3.0f, decoded.playEvents.first().weight, 1e-5f)
+        assertEquals(198_000L, decoded.playEvents.first().listenedMs)
+    }
+
+    @Test
+    fun `decode remains backwards compatible when playEvents key is absent`() {
+        val legacyJson = """{"version":1,"exportedAt":100,"tasteVectors":[],"tracks":[],"transitions":[]}"""
+        val decoded = TasteBackupCodec.decode(legacyJson)
+        assertEquals(1, decoded.version)
+        assertTrue(decoded.playEvents.isEmpty())
     }
 }

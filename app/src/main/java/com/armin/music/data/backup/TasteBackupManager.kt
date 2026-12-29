@@ -4,9 +4,11 @@ import android.content.Context
 import android.net.Uri
 import androidx.room.withTransaction
 import com.armin.music.data.db.ArminDatabase
+import com.armin.music.data.db.PlayEventEntity
 import com.armin.music.data.db.TasteVectorEntity
 import com.armin.music.data.db.TrackEntity
 import com.armin.music.data.db.TransitionEntity
+import com.armin.music.engine.RecommendationEngine
 import com.armin.music.engine.VectorMath
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -30,7 +32,14 @@ class TasteBackupManager(
     suspend fun exportToUri(uri: Uri): BackupExportSummary = withContext(Dispatchers.IO) {
         val payload = buildPayload()
         val json = TasteBackupCodec.encode(payload)
-        context.contentResolver.openOutputStream(uri)?.use { stream ->
+        val outputStream = try {
+            context.contentResolver.openOutputStream(uri, "wt")
+        } catch (_: IllegalArgumentException) {
+            context.contentResolver.openOutputStream(uri)
+        } catch (_: UnsupportedOperationException) {
+            context.contentResolver.openOutputStream(uri)
+        }
+        outputStream?.use { stream ->
             stream.bufferedWriter(Charsets.UTF_8).use { writer ->
                 writer.write(json)
             }
@@ -57,6 +66,9 @@ class TasteBackupManager(
         val trackById = tracks.associateBy { it.id }
         val tasteVectors = database.tasteVectorDao().getAll()
         val transitions = database.transitionDao().getAll()
+        val recentEvents = database.playEventDao().getEventsSince(
+            nowMs - RecommendationEngine.NINETY_DAYS_MS,
+        )
 
         val trackBackups = tracks.filter {
             it.isLiked || it.playCount > 0 || it.skipCount > 0 || it.lastPlayedAt > 0L
@@ -100,17 +112,33 @@ class TasteBackupManager(
             )
         }
 
+        val eventBackups = recentEvents.mapNotNull { ev ->
+            val track = trackById[ev.trackId] ?: return@mapNotNull null
+            PlayEventBackup(
+                trackUri = track.uri,
+                trackTitle = track.title,
+                trackArtist = track.artist,
+                trackDurationMs = track.durationMs,
+                timestamp = ev.timestamp,
+                timeBucket = ev.timeBucket,
+                completionRatio = ev.completionRatio,
+                weight = ev.weight,
+                listenedMs = ev.listenedMs,
+            )
+        }
+
         return TasteBackupPayload(
             version = 1,
             exportedAt = nowMs,
             tasteVectors = vectorBackups,
             tracks = trackBackups,
             transitions = transitionBackups,
+            playEvents = eventBackups,
         )
     }
 
     internal suspend fun applyPayload(payload: TasteBackupPayload): BackupImportSummary {
-        val localTracks = database.trackDao().getAllTracks()
+        val localTracks = database.trackDao().getAllTracks().sortedBy { it.id }
         val byUri = localTracks.associateBy { it.uri }
         val bySignature = localTracks.associateBy { signature(it.title, it.artist, it.durationMs) }
 
@@ -121,6 +149,10 @@ class TasteBackupManager(
         var matchedTracks = 0
         var restoredTransitions = 0
         var restoredTasteVectors = 0
+
+        val existingEventKeys = database.playEventDao()
+            .getEventsSince(0L)
+            .mapTo(HashSet()) { Triple(it.trackId, it.timestamp, it.weight) }
 
         database.withTransaction {
             for (tb in payload.tracks) {
@@ -163,6 +195,25 @@ class TasteBackupManager(
                     ),
                 )
                 restoredTasteVectors++
+            }
+
+            for (ev in payload.playEvents) {
+                val track = resolveTrack(ev.trackUri, ev.trackTitle, ev.trackArtist, ev.trackDurationMs)
+                    ?: continue
+                val key = Triple(track.id, ev.timestamp, ev.weight)
+                if (existingEventKeys.add(key)) {
+                    database.playEventDao().insert(
+                        PlayEventEntity(
+                            trackId = track.id,
+                            prevTrackId = null,
+                            timestamp = ev.timestamp,
+                            timeBucket = ev.timeBucket,
+                            completionRatio = ev.completionRatio,
+                            weight = ev.weight,
+                            listenedMs = ev.listenedMs,
+                        ),
+                    )
+                }
             }
         }
 

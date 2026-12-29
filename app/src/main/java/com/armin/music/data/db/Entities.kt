@@ -96,6 +96,7 @@ data class PlayEventEntity(
     val timeBucket: String,
     val completionRatio: Float,
     val weight: Float,
+    val listenedMs: Long = 0L,
 )
 
 @Entity(

@@ -21,11 +21,15 @@ class VectorMathTest {
         val unit = floatArrayOf(1f, 0f, 0f)
         val zero = floatArrayOf(0f, 0f, 0f)
         val wrongDim = floatArrayOf(1f, 0f)
+        val nanVec = floatArrayOf(Float.NaN, 1f, 0f)
+        val infVec = floatArrayOf(Float.POSITIVE_INFINITY, 0f, 0f)
 
         assertEquals(0.5f, VectorMath.safeCosineSimilarity(null, unit), 1e-6f)
         assertEquals(0.5f, VectorMath.safeCosineSimilarity(unit, null), 1e-6f)
         assertEquals(0.5f, VectorMath.safeCosineSimilarity(zero, unit), 1e-6f)
         assertEquals(0.5f, VectorMath.safeCosineSimilarity(unit, wrongDim), 1e-6f)
+        assertEquals(0.5f, VectorMath.safeCosineSimilarity(nanVec, unit), 1e-6f)
+        assertEquals(0.5f, VectorMath.safeCosineSimilarity(infVec, unit), 1e-6f)
     }
 
     @Test
@@ -51,6 +55,12 @@ class VectorMathTest {
         val opposite = floatArrayOf(-1f, 0f)
         val kept = VectorMath.ewmaNegative(current, opposite, beta = 0.5f)!!
         assertArrayEquals(current, kept, 1e-6f)
+
+        // Small non-unit current vector must be normalized before negative shift so direction never inverts
+        val smallCurrent = floatArrayOf(0.05f, 0f)
+        val shifted = VectorMath.ewmaNegative(smallCurrent, floatArrayOf(0f, 1f), beta = 0.10f)!!
+        assertTrue(shifted[0] > 0.99f)
+        assertTrue(shifted[1] < 0f)
     }
 
     @Test
