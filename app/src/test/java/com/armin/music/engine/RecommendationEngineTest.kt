@@ -1,0 +1,314 @@
+package com.armin.music.engine
+
+import com.armin.music.engine.RecommendationEngine.FeedbackKind
+import com.armin.music.engine.RecommendationEngine.PlayEventRecord
+import com.armin.music.engine.RecommendationEngine.RecommendationInput
+import com.armin.music.engine.RecommendationEngine.TasteVectorRecord
+import com.armin.music.engine.RecommendationEngine.TrackCandidate
+import com.armin.music.engine.RecommendationEngine.TransitionRecord
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.random.Random
+
+class RecommendationEngineTest {
+    private val dayMs = 86_400_000L
+
+    private fun candidate(
+        id: Long,
+        vec: FloatArray = floatArrayOf(1f, 0f, 0f),
+        version: Int = 2,
+        artist: String = "Artist $id",
+        folder: String = "Music",
+        genre: String? = "Electronic",
+        durationMs: Long = 180_000L,
+        lastPlayedAt: Long = 0L,
+    ) = TrackCandidate(
+        id = id,
+        artist = artist,
+        folder = folder,
+        genre = genre,
+        durationMs = durationMs,
+        featureVec = VectorMath.l2Normalize(vec),
+        featureVersion = version,
+        lastPlayedAt = lastPlayedAt,
+        isAvailable = true,
+    )
+
+    @Test
+    fun `ewma update moves session toward played, away from skip, and resets after 45 min timeout`() {
+        val engine = RecommendationEngine()
+        val now = 1_000_000_000L
+        val v1 = floatArrayOf(1f, 0f)
+        val v2 = floatArrayOf(0f, 1f)
+
+        val (s1, b1) = engine.updateTasteVectors(
+            currentSession = null,
+            currentBucket = null,
+            timeBucket = TimeBucket.EVENING,
+            trackVec = v1,
+            trackFeatureVersion = 2,
+            feedback = FeedbackKind.COMPLETED,
+            isManualPlay = true,
+            nowMs = now,
+        )
+        assertNotNull(s1)
+        assertNotNull(b1)
+        assertEquals(1f, s1!!.vector[0], 1e-6f)
+        assertEquals(0f, s1.vector[1], 1e-6f)
+
+        // Within 45 minutes: EWMA alpha=0.35 blends v1 and v2
+        val (s2, b2) = engine.updateTasteVectors(
+            currentSession = s1,
+            currentBucket = b1,
+            timeBucket = TimeBucket.EVENING,
+            trackVec = v2,
+            trackFeatureVersion = 2,
+            feedback = FeedbackKind.COMPLETED,
+            isManualPlay = false,
+            nowMs = now + 10 * 60_000L,
+        )
+        assertTrue(s2!!.vector[1] > b2!!.vector[1]) // alpha 0.35 > 0.08
+
+        // Early skip moves away from v2
+        val (s3, _) = engine.updateTasteVectors(
+            currentSession = s2,
+            currentBucket = b2,
+            timeBucket = TimeBucket.EVENING,
+            trackVec = v2,
+            trackFeatureVersion = 2,
+            feedback = FeedbackKind.EARLY_SKIP,
+            isManualPlay = false,
+            nowMs = now + 11 * 60_000L,
+        )
+        assertTrue(s3!!.vector[1] < s2.vector[1])
+
+        // After > 45 minutes: session resets and re-seeds purely from next track
+        val (sReset, _) = engine.updateTasteVectors(
+            currentSession = s3,
+            currentBucket = b2,
+            timeBucket = TimeBucket.EVENING,
+            trackVec = v2,
+            trackFeatureVersion = 2,
+            feedback = FeedbackKind.COMPLETED,
+            isManualPlay = true,
+            nowMs = now + 60 * 60_000L,
+        )
+        assertEquals(0f, sReset!!.vector[0], 1e-6f)
+        assertEquals(1f, sReset.vector[1], 1e-6f)
+    }
+
+    @Test
+    fun `featureVersion upgrade ignores stale taste vectors and re-seeds cleanly`() {
+        val engine = RecommendationEngine()
+        val now = 1_000_000_000L
+        val staleSession = TasteVectorRecord(
+            key = "SESSION",
+            vector = floatArrayOf(1f, 0f, 0f, 0f),
+            featureVersion = 1,
+            updatedAt = now,
+        )
+        val upgradedVec = floatArrayOf(0f, 1f, 0f)
+        val (nextSession, _) = engine.updateTasteVectors(
+            currentSession = staleSession,
+            currentBucket = null,
+            timeBucket = TimeBucket.MORNING,
+            trackVec = upgradedVec,
+            trackFeatureVersion = 2,
+            feedback = FeedbackKind.COMPLETED,
+            isManualPlay = false,
+            nowMs = now + 60_000L,
+        )
+        assertEquals(2, nextSession!!.featureVersion)
+        assertEquals(3, nextSession.vector.size)
+        assertEquals(1f, nextSession.vector[1], 1e-6f)
+    }
+
+    @Test
+    fun `30 day half life decay weights recent events higher and ignores events older than 90 days`() {
+        val engine = RecommendationEngine()
+        val now = 200L * dayMs
+        val events = listOf(
+            PlayEventRecord(trackId = 1L, timestamp = now, weight = 3.0f),
+            PlayEventRecord(trackId = 1L, timestamp = now - 30L * dayMs, weight = 3.0f),
+            PlayEventRecord(trackId = 1L, timestamp = now - 91L * dayMs, weight = 100.0f),
+        )
+        val aff = engine.computeAffinity(events, now)
+        val expected = 3.0 + 3.0 * exp(-(ln(2.0) / 30.0) * 30.0)
+        assertEquals(expected, aff, 1e-4)
+        assertEquals(4.5, aff, 1e-4)
+        assertTrue(engine.positiveAffinityScore(aff) > 0.4f)
+        assertEquals(0f, engine.skipPenaltyScore(aff), 1e-6f)
+    }
+
+    @Test
+    fun `normalized transition score handles zero counts and excluded top transition`() {
+        val engine = RecommendationEngine()
+        assertEquals(0f, engine.transitionScore(10L, emptyList()), 1e-6f)
+
+        val transitions = listOf(
+            TransitionRecord(fromTrackId = 1L, toTrackId = 2L, successCount = 10, skipCount = 0),
+            TransitionRecord(fromTrackId = 1L, toTrackId = 3L, successCount = 4, skipCount = 1),
+        )
+        assertEquals(1.0f, engine.transitionScore(2L, transitions), 1e-6f)
+        val score3 = engine.transitionScore(3L, transitions)
+        assertEquals((4.1 / 10.1).toFloat(), score3, 1e-5f)
+        // Candidate with 0 transitions does NOT falsely get 1.0 even if track 2 is in activeQueueIds
+        val scoreZero = engine.transitionScore(99L, transitions)
+        assertEquals((0.1 / 10.1).toFloat(), scoreZero, 1e-5f)
+    }
+
+    @Test
+    fun `activeQueueIds are excluded and empty pool falls back to least recently played`() {
+        val engine = RecommendationEngine(Random(42))
+        val now = 100L * dayMs
+        val t1 = candidate(1L, lastPlayedAt = now - 10_000L)
+        val t2 = candidate(2L, lastPlayedAt = now - 50_000L)
+        val t3 = candidate(3L, lastPlayedAt = now - 20_000L)
+
+        // When 1 and 2 are in activeQueueIds, only 3 can be picked
+        val pick = engine.pickNext(
+            RecommendationInput(
+                candidates = listOf(t1, t2, t3),
+                activeQueueIds = setOf(1L, 2L),
+                recentPlayedTracks = emptyList(),
+                currentTrack = t1,
+                sessionTaste = null,
+                timeBucketTaste = null,
+                recentEvents90d = emptyList(),
+                transitionsFromPrev = emptyList(),
+                nowMs = now,
+            ),
+        )!!
+        assertEquals(3L, pick.selected.id)
+        assertFalse(pick.usedFallback)
+
+        // When ALL tracks are in activeQueueIds, falls back to least-recently-played (t2)
+        val fallbackPick = engine.pickNext(
+            RecommendationInput(
+                candidates = listOf(t1, t2, t3),
+                activeQueueIds = setOf(1L, 2L, 3L),
+                recentPlayedTracks = listOf(t1, t3, t2),
+                currentTrack = t1,
+                sessionTaste = null,
+                timeBucketTaste = null,
+                recentEvents90d = emptyList(),
+                transitionsFromPrev = emptyList(),
+                nowMs = now,
+            ),
+        )!!
+        assertEquals(2L, fallbackPick.selected.id)
+        assertTrue(fallbackPick.usedFallback)
+    }
+
+    @Test
+    fun `small library cooldown scales safely and falls back when all eligible in cooldown`() {
+        val engine = RecommendationEngine(Random(7))
+        val now = 100L * dayMs
+        // 2-track library: recentTrackLimit = min(15, max(1, 2/2)) = 1
+        val t1 = candidate(1L, lastPlayedAt = now - 5_000L)
+        val t2 = candidate(2L, lastPlayedAt = now - 60_000L)
+
+        // t1 was played most recently (cooldown), t2 is NOT in cooldown -> t2 wins
+        val pick = engine.pickNext(
+            RecommendationInput(
+                candidates = listOf(t1, t2),
+                activeQueueIds = setOf(1L),
+                recentPlayedTracks = listOf(t1),
+                currentTrack = t1,
+                sessionTaste = null,
+                timeBucketTaste = null,
+                recentEvents90d = emptyList(),
+                transitionsFromPrev = emptyList(),
+                nowMs = now,
+            ),
+        )!!
+        assertEquals(2L, pick.selected.id)
+        assertFalse(pick.usedFallback)
+
+        // If the only eligible track (t2) is in recentTrackLimit=1 cooldown, all eligible are in cooldown -> fallback LRP
+        val fallbackAllCooldown = engine.pickNext(
+            RecommendationInput(
+                candidates = listOf(t1, t2),
+                activeQueueIds = setOf(1L),
+                recentPlayedTracks = listOf(t2),
+                currentTrack = t1,
+                sessionTaste = null,
+                timeBucketTaste = null,
+                recentEvents90d = emptyList(),
+                transitionsFromPrev = emptyList(),
+                nowMs = now,
+            ),
+        )!!
+        assertEquals(2L, fallbackAllCooldown.selected.id)
+        assertTrue(fallbackAllCooldown.usedFallback)
+    }
+
+    @Test
+    fun `80-20 rediscovery selects old high-affinity track and falls back cleanly when empty`() {
+        val now = 100L * dayMs
+        val session = TasteVectorRecord(
+            key = "SESSION",
+            vector = floatArrayOf(1f, 0f, 0f),
+            featureVersion = 2,
+            updatedAt = now - 60_000L,
+        )
+        val recentHigh = candidate(1L, vec = floatArrayOf(1f, 0f, 0f), lastPlayedAt = now - 1L * dayMs)
+        val recentLow = candidate(2L, vec = floatArrayOf(0f, 1f, 0f), lastPlayedAt = now - 2L * dayMs)
+        val oldHigh = candidate(3L, vec = floatArrayOf(0.95f, 0.31f, 0f), lastPlayedAt = now - 20L * dayMs)
+        val oldLow = candidate(4L, vec = floatArrayOf(-1f, 0f, 0f), lastPlayedAt = now - 25L * dayMs)
+
+        // Custom Random returning 0.90 (>= 0.80 triggers rediscovery) then 0.0 (first softmax item)
+        val alwaysRediscover = object : Random() {
+            override fun nextBits(bitCount: Int): Int = 0
+            override fun nextDouble(): Double = 0.90
+        }
+        val engine = RecommendationEngine(alwaysRediscover)
+
+        val pick = engine.pickNext(
+            RecommendationInput(
+                candidates = listOf(recentHigh, recentLow, oldHigh, oldLow),
+                activeQueueIds = setOf(1L),
+                recentPlayedTracks = listOf(recentHigh),
+                currentTrack = recentHigh,
+                sessionTaste = session,
+                timeBucketTaste = null,
+                recentEvents90d = emptyList(),
+                transitionsFromPrev = emptyList(),
+                nowMs = now,
+            ),
+        )!!
+        assertTrue(pick.usedRediscovery)
+        assertEquals(3L, pick.selected.id)
+
+        // When no tracks qualify for rediscovery (>= 14 days), gracefully falls back to standard pool
+        val noOldPick = engine.pickNext(
+            RecommendationInput(
+                candidates = listOf(recentHigh, recentLow),
+                activeQueueIds = setOf(1L),
+                recentPlayedTracks = listOf(recentHigh),
+                currentTrack = recentHigh,
+                sessionTaste = session,
+                timeBucketTaste = null,
+                recentEvents90d = emptyList(),
+                transitionsFromPrev = emptyList(),
+                nowMs = now,
+            ),
+        )!!
+        assertFalse(noOldPick.usedRediscovery)
+        assertEquals(2L, noOldPick.selected.id)
+    }
+
+    @Test
+    fun `timeBucket maps hours accurately`() {
+        assertEquals(TimeBucket.MORNING, TimeBucket.fromHour(7))
+        assertEquals(TimeBucket.AFTERNOON, TimeBucket.fromHour(14))
+        assertEquals(TimeBucket.EVENING, TimeBucket.fromHour(19))
+        assertEquals(TimeBucket.LATE_NIGHT, TimeBucket.fromHour(23))
+        assertEquals(TimeBucket.LATE_NIGHT, TimeBucket.fromHour(2))
+    }
+}

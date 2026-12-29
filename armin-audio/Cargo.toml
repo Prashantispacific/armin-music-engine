@@ -1,0 +1,18 @@
+[package]
+name = "armin-audio"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "armin_audio"
+crate-type = ["cdylib"]
+
+[dependencies]
+bliss-audio = { version = "0.14.0", default-features = false, features = ["symphonia-all"] }
+jni = "0.21"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = "symbols"
