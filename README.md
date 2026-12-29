@@ -1,4 +1,4 @@
-# Armin
+# Armin - The Music Engine
 
 ![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-34C77B?style=flat-square)
 ![Version](https://img.shields.io/badge/Version-v0.1.0-EB5E55?style=flat-square)
