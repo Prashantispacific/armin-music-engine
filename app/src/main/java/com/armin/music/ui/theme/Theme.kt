@@ -14,98 +14,97 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * Editorial Terminal Dark palette tuned for an analog-console local music player.
+ * Low-glare, eye-comfortable dark palette designed for extended music listening:
+ * - Warm charcoal canvas (#121316) avoids OLED pitch-black halation
+ * - Soft alabaster text (#ECEAE4) avoids pure-white eye strain
+ * - Warm vinyl amber (#D8A15D) provides calm contrast without harsh red/neon glare
  */
-object ArminColors {
-    val BgRoot = Color(0xFF0A0A0A)
-    val BgCanvas = Color(0xFF090909)
-    val BgSurface = Color(0xFF131211)
-    val BgSurfaceElevated = Color(0xFF1A1817)
+object MusicPalette {
+    val Canvas = Color(0xFF121316)
+    val SurfaceLow = Color(0xFF191A1F)
+    val Surface = Color(0xFF202228)
+    val SurfaceHigh = Color(0xFF282B33)
 
-    val BorderSubtle = Color(0xFF262626)
-    val BorderStrong = Color(0xFF454545)
+    val TextPrimary = Color(0xFFECEAE4)
+    val TextSecondary = Color(0xFF9B9EA8)
+    val TextMuted = Color(0xFF6F737E)
 
-    val AccentPrimary = Color(0xFFDC1F3A)
-    val AccentBright = Color(0xFFFF4258)
-    val TextOnAccent = Color(0xFF0A0A0A)
+    val Accent = Color(0xFFD8A15D)
+    val AccentSoft = Color(0xFF2A241B)
+    val AccentText = Color(0xFF18140E)
 
-    val TextPrimary = Color(0xFFFFFFFF)
-    val TextHeading = Color(0xFFF2F2F2)
-    val TextButton = Color(0xFFEEEEEE)
-    val TextBody = Color(0xFFA2A2A2)
-    val TextSecondary = Color(0xFF8A8A8A)
-    val TextMuted = Color(0xFF7A7A7A)
-    val TextSand = Color(0xFFD1BC8C) // Durations, timecodes, telemetry values
-    val TextTaupe = Color(0xFFA8A195) // Secondary technical tags
+    val SubtleStroke = Color(0xFF2B2E36)
+    val ErrorSoft = Color(0xFFD97777)
 }
 
-private val ArminDarkColorScheme = darkColorScheme(
-    primary = ArminColors.AccentPrimary,
-    onPrimary = ArminColors.TextPrimary,
-    primaryContainer = ArminColors.BgSurface,
-    onPrimaryContainer = ArminColors.AccentBright,
-    secondary = ArminColors.TextSand,
-    onSecondary = ArminColors.TextOnAccent,
-    secondaryContainer = ArminColors.BgSurface,
-    onSecondaryContainer = ArminColors.TextHeading,
-    tertiary = ArminColors.TextTaupe,
-    onTertiary = ArminColors.TextOnAccent,
-    background = ArminColors.BgCanvas,
-    onBackground = ArminColors.TextPrimary,
-    surface = ArminColors.BgCanvas,
-    onSurface = ArminColors.TextPrimary,
-    surfaceVariant = ArminColors.BgSurface,
-    onSurfaceVariant = ArminColors.TextSecondary,
-    outline = ArminColors.BorderSubtle,
-    outlineVariant = ArminColors.BorderSubtle,
-    error = ArminColors.AccentBright,
-    onError = ArminColors.TextOnAccent,
+private val ArminMusicColorScheme = darkColorScheme(
+    primary = MusicPalette.Accent,
+    onPrimary = MusicPalette.AccentText,
+    primaryContainer = MusicPalette.AccentSoft,
+    onPrimaryContainer = MusicPalette.Accent,
+    secondary = MusicPalette.TextPrimary,
+    onSecondary = MusicPalette.Canvas,
+    secondaryContainer = MusicPalette.Surface,
+    onSecondaryContainer = MusicPalette.TextPrimary,
+    background = MusicPalette.Canvas,
+    onBackground = MusicPalette.TextPrimary,
+    surface = MusicPalette.SurfaceLow,
+    onSurface = MusicPalette.TextPrimary,
+    surfaceVariant = MusicPalette.Surface,
+    onSurfaceVariant = MusicPalette.TextSecondary,
+    outline = MusicPalette.SubtleStroke,
+    outlineVariant = MusicPalette.SubtleStroke,
+    error = MusicPalette.ErrorSoft,
+    onError = MusicPalette.Canvas,
 )
 
-private val SharpZeroShape = RoundedCornerShape(0.dp)
-
-private val ArminShapes = Shapes(
-    extraSmall = SharpZeroShape,
-    small = SharpZeroShape,
-    medium = SharpZeroShape,
-    large = SharpZeroShape,
-    extraLarge = SharpZeroShape,
+private val ArminMusicShapes = Shapes(
+    extraSmall = RoundedCornerShape(6.dp),
+    small = RoundedCornerShape(10.dp),
+    medium = RoundedCornerShape(14.dp),
+    large = RoundedCornerShape(20.dp),
+    extraLarge = RoundedCornerShape(28.dp),
 )
 
-val ArminTypography = Typography(
-    // Condensed-feel display wordmark & spotlight
-    displaySmall = TextStyle(
+val ArminMusicTypography = Typography(
+    headlineMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Black,
-        fontSize = 28.sp,
-        lineHeight = 30.sp,
-        letterSpacing = (-0.8).sp,
+        fontWeight = FontWeight.Bold,
+        fontSize = 26.sp,
+        lineHeight = 32.sp,
+        letterSpacing = (-0.4).sp,
     ),
-    // Track spotlight in Now Playing
     headlineSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Bold,
-        fontSize = 22.sp,
-        lineHeight = 28.sp,
-        letterSpacing = (-0.3).sp,
+        fontSize = 21.sp,
+        lineHeight = 27.sp,
+        letterSpacing = (-0.2).sp,
     ),
-    // Section uppercase monospace headers
-    titleMedium = TextStyle(
-        fontFamily = FontFamily.Monospace,
-        fontWeight = FontWeight.Medium,
-        fontSize = 14.sp,
-        lineHeight = 18.sp,
-        letterSpacing = 1.2.sp,
-    ),
-    // Track titles in lists & mini-player (high-legibility sans)
-    titleSmall = TextStyle(
+    titleLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
+        fontSize = 18.sp,
+        lineHeight = 24.sp,
+    ),
+    titleMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 16.sp,
+        lineHeight = 22.sp,
+    ),
+    titleSmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Medium,
         fontSize = 15.sp,
         lineHeight = 20.sp,
-        letterSpacing = 0.sp,
     ),
-    // Body / artist metadata
+    bodyLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Normal,
+        fontSize = 15.sp,
+        lineHeight = 22.sp,
+    ),
     bodyMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
@@ -115,32 +114,27 @@ val ArminTypography = Typography(
     bodySmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
-        fontSize = 12.sp,
-        lineHeight = 17.sp,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
     ),
-    // Monospace uppercase tabs & buttons
     labelLarge = TextStyle(
-        fontFamily = FontFamily.Monospace,
-        fontWeight = FontWeight.Bold,
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+    ),
+    labelMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
         lineHeight = 16.sp,
-        letterSpacing = 0.9.sp,
-    ),
-    // Monospace metadata & tabular counters
-    labelMedium = TextStyle(
-        fontFamily = FontFamily.Monospace,
-        fontWeight = FontWeight.Medium,
-        fontSize = 11.sp,
-        lineHeight = 15.sp,
-        letterSpacing = 0.4.sp,
         fontFeatureSettings = "tnum",
     ),
     labelSmall = TextStyle(
-        fontFamily = FontFamily.Monospace,
+        fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
         fontSize = 11.sp,
         lineHeight = 14.sp,
-        letterSpacing = 0.3.sp,
         fontFeatureSettings = "tnum",
     ),
 )
@@ -150,9 +144,9 @@ fun ArminTheme(
     content: @Composable () -> Unit,
 ) {
     MaterialTheme(
-        colorScheme = ArminDarkColorScheme,
-        shapes = ArminShapes,
-        typography = ArminTypography,
+        colorScheme = ArminMusicColorScheme,
+        shapes = ArminMusicShapes,
+        typography = ArminMusicTypography,
         content = content,
     )
 }
