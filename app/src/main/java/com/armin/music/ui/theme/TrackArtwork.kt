@@ -20,7 +20,9 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -71,25 +73,26 @@ fun rememberTrackArtwork(
 ): ArtworkResult {
     val context = LocalContext.current
     val cached = trackId?.let { AlbumArtCache.get(it) }
+    val artworkState = remember(trackId, trackUri) {
+        mutableStateOf(cached ?: ArtworkResult())
+    }
 
-    return produceState(
-        initialValue = cached ?: ArtworkResult(),
-        key1 = trackId,
-        key2 = trackUri,
-    ) {
+    LaunchedEffect(trackId, trackUri) {
         if (trackId == null || trackUri.isNullOrBlank()) {
-            value = ArtworkResult()
-            return@produceState
+            artworkState.value = ArtworkResult()
+            return@LaunchedEffect
         }
         val existing = AlbumArtCache.get(trackId)
         if (existing != null) {
-            value = existing
-            return@produceState
+            artworkState.value = existing
+            return@LaunchedEffect
         }
         val loaded = loadEmbeddedArtwork(context, trackId, trackUri)
         AlbumArtCache.put(trackId, loaded)
-        value = loaded
-    }.value
+        artworkState.value = loaded
+    }
+
+    return artworkState.value
 }
 
 @Composable

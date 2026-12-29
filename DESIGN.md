@@ -31,7 +31,7 @@ Defined in `app/src/main/java/com/armin/music/ui/theme/Theme.kt`:
 Fallback artwork gradient pairs (`FallbackTones` in `TrackArtwork.kt`) use five muted studio tones (`#282828→#1A1A1A`, `#2E2722→#1B1816`, `#202D29→#161D1B`, `#292431→#19171E`, `#252932→#17191E`) so missing album art remains cohesive.
 
 ## 3. Logo & Adaptive Iconology
-- **Launcher Icon**: Adaptive icon (`mipmap-anydpi-v26/ic_launcher.xml` & `ic_launcher_round.xml`) combining:
+- **Launcher Icon**: Adaptive icon (`mipmap-anydpi/ic_launcher.xml` & `ic_launcher_round.xml`) combining:
   - `ic_launcher_background`: Studio obsidian radial dial (`#242A38 → #14161D → #101114`) with a faint outer ring.
   - `ic_launcher_foreground`: Minimal geometric Armin center-parted golden bob (`#FCE498 → #E5AD55 → #C88732`), crisp `#F4F4F6` over-ear headphone band, `#EB5E55` tilted coral earcups (`±4°`), and a centered 3-bar equalizer (`#F4F4F6` outer, `#EB5E55` center).
   - `ic_launcher_monochrome` & `ic_stat_armin`: Clean monochrome vector mask for Android themed icons and the `24dp` media notification small icon.
