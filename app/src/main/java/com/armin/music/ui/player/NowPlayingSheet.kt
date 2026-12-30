@@ -665,13 +665,22 @@ fun TrackReasonDialog(
                                 color = MusicPalette.AccentGold,
                             )
                         }
-                        AlgoSignalRow("Session vibe (0.35×)", reason.sessionSimilarity, MusicPalette.Accent)
-                        AlgoSignalRow("Time bucket (0.20×)", reason.timeSimilarity, MusicPalette.AccentGold)
-                        AlgoSignalRow("Transition flow (0.15×)", reason.transitionScore, Color(0xFF6AB0FF))
-                        AlgoSignalRow("90d affinity (0.15×)", reason.positiveAffinity, Color(0xFF5AD29A))
-                        AlgoSignalRow("Meta match (0.10×)", reason.metaSimilarity, MusicPalette.TextSecondary)
+                        val isMoodMix = reason.mode == QueueMode.MOOD_MIX
+                        AlgoSignalRow(
+                            if (isMoodMix) "Session vibe (0.16× / fallback 0.38×)" else "Session vibe (0.38×)",
+                            reason.sessionSimilarity,
+                            MusicPalette.Accent,
+                        )
+                        AlgoSignalRow(
+                            if (isMoodMix) "Time bucket (0.40×)" else "Time bucket (0.18×)",
+                            reason.timeSimilarity,
+                            MusicPalette.AccentGold,
+                        )
+                        AlgoSignalRow("Transition flow (0.10×)", reason.transitionScore, Color(0xFF6AB0FF))
+                        AlgoSignalRow("90d affinity (0.12×)", reason.positiveAffinity, Color(0xFF5AD29A))
+                        AlgoSignalRow("Meta & artist (0.08×)", reason.metaSimilarity, MusicPalette.TextSecondary)
                         if (reason.skipPenalty > 0.01f) {
-                            AlgoSignalRow("Skip penalty (-0.30×)", reason.skipPenalty, MusicPalette.ErrorSoft)
+                            AlgoSignalRow("Skip penalty (-0.25×)", reason.skipPenalty, MusicPalette.ErrorSoft)
                         }
                     }
                 }

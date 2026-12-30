@@ -9,9 +9,12 @@ import com.armin.music.data.db.TasteVectorEntity
 import com.armin.music.data.db.TrackEntity
 import com.armin.music.data.db.TransitionEntity
 import com.armin.music.engine.RecommendationEngine
+import com.armin.music.engine.RecommenderRepository
+import com.armin.music.engine.TrackMetadataNormalizer
 import com.armin.music.engine.VectorMath
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 
 data class BackupExportSummary(
     val tracksExported: Int,
@@ -64,7 +67,9 @@ class TasteBackupManager(
     internal suspend fun buildPayload(nowMs: Long = System.currentTimeMillis()): TasteBackupPayload {
         val tracks = database.trackDao().getAllTracks()
         val trackById = tracks.associateBy { it.id }
-        val tasteVectors = database.tasteVectorDao().getAll()
+        val tasteVectors = database.tasteVectorDao()
+            .getAll()
+            .filter { it.key in VALID_TASTE_KEYS }
         val transitions = database.transitionDao().getAll()
         val recentEvents = database.playEventDao().getEventsSince(
             nowMs - RecommendationEngine.NINETY_DAYS_MS,
@@ -138,13 +143,8 @@ class TasteBackupManager(
     }
 
     internal suspend fun applyPayload(payload: TasteBackupPayload): BackupImportSummary {
-        val localTracks = database.trackDao().getAllTracks().sortedBy { it.id }
-        val byUri = localTracks.associateBy { it.uri }
-        val bySignature = localTracks.associateBy { signature(it.title, it.artist, it.durationMs) }
-
-        fun resolveTrack(uri: String, title: String, artist: String, durationMs: Long): TrackEntity? {
-            return byUri[uri] ?: bySignature[signature(title, artist, durationMs)]
-        }
+        val localTracks = database.trackDao().getAllTracks()
+        val index = TasteBackupResolver.indexTracks(localTracks)
 
         var matchedTracks = 0
         var restoredTransitions = 0
@@ -156,7 +156,7 @@ class TasteBackupManager(
 
         database.withTransaction {
             for (tb in payload.tracks) {
-                val match = resolveTrack(tb.uri, tb.title, tb.artist, tb.durationMs) ?: continue
+                val match = index.resolve(tb.uri, tb.title, tb.artist, tb.durationMs) ?: continue
                 database.trackDao().restoreTrackStats(
                     trackId = match.id,
                     isLiked = tb.isLiked || match.isLiked,
@@ -168,8 +168,8 @@ class TasteBackupManager(
             }
 
             for (tr in payload.transitions) {
-                val from = resolveTrack(tr.fromUri, tr.fromTitle, tr.fromArtist, tr.fromDurationMs) ?: continue
-                val to = resolveTrack(tr.toUri, tr.toTitle, tr.toArtist, tr.toDurationMs) ?: continue
+                val from = index.resolve(tr.fromUri, tr.fromTitle, tr.fromArtist, tr.fromDurationMs) ?: continue
+                val to = index.resolve(tr.toUri, tr.toTitle, tr.toArtist, tr.toDurationMs) ?: continue
                 val existing = database.transitionDao().getTransition(from.id, to.id)
                 database.transitionDao().upsert(
                     TransitionEntity(
@@ -186,6 +186,16 @@ class TasteBackupManager(
                 if (tv.key !in VALID_TASTE_KEYS) continue
                 val floatArray = tv.vector.toFloatArray()
                 val normalized = VectorMath.l2NormalizeOrNull(floatArray) ?: continue
+                val existingVec = database.tasteVectorDao().getByKey(tv.key)
+                if (!TasteBackupResolver.shouldAcceptVector(
+                        incoming = tv,
+                        existing = existingVec,
+                        expectedDim = index.expectedDimsByVersion[tv.featureVersion],
+                    )
+                ) {
+                    continue
+                }
+
                 database.tasteVectorDao().upsert(
                     TasteVectorEntity(
                         key = tv.key,
@@ -198,7 +208,7 @@ class TasteBackupManager(
             }
 
             for (ev in payload.playEvents) {
-                val track = resolveTrack(ev.trackUri, ev.trackTitle, ev.trackArtist, ev.trackDurationMs)
+                val track = index.resolve(ev.trackUri, ev.trackTitle, ev.trackArtist, ev.trackDurationMs)
                     ?: continue
                 val key = Triple(track.id, ev.timestamp, ev.weight)
                 if (existingEventKeys.add(key)) {
@@ -215,6 +225,8 @@ class TasteBackupManager(
                     )
                 }
             }
+
+            database.tasteVectorDao().deleteByKey(RecommenderRepository.KEY_CALIB_META)
         }
 
         return BackupImportSummary(
@@ -223,9 +235,6 @@ class TasteBackupManager(
             restoredTasteVectors = restoredTasteVectors,
         )
     }
-
-    private fun signature(title: String, artist: String, durationMs: Long): Triple<String, String, Long> =
-        Triple(title.trim().lowercase(), artist.trim().lowercase(), durationMs)
 
     companion object {
         const val DEFAULT_FILENAME = "armin_backup.json"
@@ -237,4 +246,81 @@ class TasteBackupManager(
             TasteVectorEntity.KEY_LATE_NIGHT,
         )
     }
+}
+
+internal object TasteBackupResolver {
+    private const val DURATION_TOLERANCE_MS = 2_500L
+
+    class TrackIndex(
+        private val byUri: Map<String, TrackEntity>,
+        private val bySignature: Map<Triple<String, String, Long>, List<TrackEntity>>,
+        private val byFuzzyTitle: Map<String, List<TrackEntity>>,
+        val expectedDimsByVersion: Map<Int, Int>,
+    ) {
+        fun resolve(uri: String, title: String, artist: String, durationMs: Long): TrackEntity? {
+            val uriMatch = byUri[uri]
+            if (uriMatch != null && uriMatch.isAvailable) {
+                return uriMatch
+            }
+            val sigMatch = bySignature[signature(title, artist, durationMs)]?.firstOrNull()
+            if (sigMatch != null) {
+                return sigMatch
+            }
+            val canonTitle = TrackMetadataNormalizer.canonicalTitle(title)
+            val fuzzyCandidates = byFuzzyTitle[canonTitle].orEmpty()
+            if (fuzzyCandidates.isNotEmpty()) {
+                val expectedArtists = TrackMetadataNormalizer.parseArtists(artist)
+                val matched = fuzzyCandidates
+                    .filter { candidate ->
+                        val durClose = durationMs <= 0L || candidate.durationMs <= 0L ||
+                            abs(candidate.durationMs - durationMs) <= DURATION_TOLERANCE_MS
+                        val candArtists = TrackMetadataNormalizer.parseArtists(candidate.artist)
+                        val artistOk = expectedArtists.isEmpty() || candArtists.isEmpty() ||
+                            expectedArtists.any { it in candArtists }
+                        durClose && artistOk
+                    }
+                    .minByOrNull { abs(it.durationMs - durationMs) }
+                if (matched != null) return matched
+            }
+            return uriMatch
+        }
+    }
+
+    fun indexTracks(localTracks: List<TrackEntity>): TrackIndex {
+        val prioritized = localTracks.sortedWith(
+            compareByDescending<TrackEntity> { it.isAvailable }
+                .thenByDescending { it.playCount }
+                .thenByDescending { it.isLiked }
+                .thenBy { it.id },
+        )
+        val byUri = prioritized.associateBy { it.uri }
+        val bySignature = prioritized.groupBy { signature(it.title, it.artist, it.durationMs) }
+        val byFuzzyTitle = prioritized.groupBy { TrackMetadataNormalizer.canonicalTitle(it.title) }
+        val expectedDims = prioritized
+            .filter { it.featureVersion > 0 && it.featureVec != null }
+            .mapNotNull { track ->
+                VectorMath.toFloatArray(track.featureVec)?.let { track.featureVersion to it.size }
+            }
+            .groupBy({ it.first }, { it.second })
+            .mapValues { (_, sizes) -> sizes.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key }
+            .filterValues { it != null }
+            .mapValues { it.value!! }
+        return TrackIndex(byUri, bySignature, byFuzzyTitle, expectedDims)
+    }
+
+    fun shouldAcceptVector(
+        incoming: TasteVectorBackup,
+        existing: TasteVectorEntity?,
+        expectedDim: Int?,
+    ): Boolean {
+        val arr = incoming.vector.toFloatArray()
+        if (expectedDim != null && arr.size != expectedDim) return false
+        if (VectorMath.l2NormalizeOrNull(arr) == null) return false
+        return existing == null ||
+            incoming.featureVersion > existing.featureVersion ||
+            (incoming.featureVersion == existing.featureVersion && incoming.updatedAt > existing.updatedAt)
+    }
+
+    private fun signature(title: String, artist: String, durationMs: Long): Triple<String, String, Long> =
+        Triple(title.trim().lowercase(), artist.trim().lowercase(), durationMs)
 }

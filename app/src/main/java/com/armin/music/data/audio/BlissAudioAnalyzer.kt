@@ -49,7 +49,7 @@ class BlissAudioAnalyzer(
 
             // Fallback path: files with giant ID3 tags, corrupt container headers, or exotic codecs
             // decode reliably through Android's MediaExtractor + MediaCodec into clean 16-bit PCM WAV.
-            if (rawVector == null) {
+            if (rawVector == null && context.cacheDir.usableSpace >= MIN_FREE_SPACE_FOR_WAV_BYTES) {
                 wavFile = File.createTempFile("armin_bliss_wav_${track.id}_", ".wav", context.cacheDir)
                 if (runCatching { decodeToPcmWav(tempFile, wavFile) }.getOrDefault(false)) {
                     rawVector = nativeAnalyzeFile(wavFile.absolutePath)
@@ -286,10 +286,11 @@ class BlissAudioAnalyzer(
 
     companion object {
         private const val STALE_TEMP_AGE_MS = 10L * 60L * 1000L
+        private const val MIN_FREE_SPACE_FOR_WAV_BYTES = 128L * 1024L * 1024L
         private const val WAV_HEADER_SIZE = 44
         private const val CODEC_POLL_US = 10_000L
         private const val MAX_EOS_TRY_AGAIN = 200
-        private const val DECODE_TIMEOUT_MS = 30_000L
+        private const val DECODE_TIMEOUT_MS = 60_000L
 
         val isNativeLoaded: Boolean by lazy {
             runCatching {

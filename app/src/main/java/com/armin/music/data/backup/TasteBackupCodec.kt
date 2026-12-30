@@ -130,9 +130,37 @@ object TasteBackupCodec {
     }
 
     @Suppress("UNCHECKED_CAST")
+    internal fun parseJsonObject(json: String): Map<String, Any?> {
+        return JsonParser(json).parseValue() as? Map<String, Any?>
+            ?: throw IllegalArgumentException("Expected JSON object")
+    }
+
+    internal fun quoteJson(value: String): String {
+        val sb = StringBuilder(value.length + 4)
+        sb.append('"')
+        for (ch in value) {
+            when (ch) {
+                '"' -> sb.append("\\\"")
+                '\\' -> sb.append("\\\\")
+                '\b' -> sb.append("\\b")
+                '\u000C' -> sb.append("\\f")
+                '\n' -> sb.append("\\n")
+                '\r' -> sb.append("\\r")
+                '\t' -> sb.append("\\t")
+                else -> if (ch.code < 0x20) {
+                    sb.append(String.format("\\u%04x", ch.code))
+                } else {
+                    sb.append(ch)
+                }
+            }
+        }
+        sb.append('"')
+        return sb.toString()
+    }
+
+    @Suppress("UNCHECKED_CAST")
     fun decode(json: String): TasteBackupPayload {
-        val root = JsonParser(json).parseValue() as? Map<String, Any?>
-            ?: throw IllegalArgumentException("Backup root must be a JSON object")
+        val root = parseJsonObject(json)
 
         val version = (root["version"] as? Number)?.toInt() ?: 1
         val exportedAt = (root["exportedAt"] as? Number)?.toLong() ?: 0L
@@ -238,28 +266,7 @@ object TasteBackupCodec {
         )
     }
 
-    private fun quote(value: String): String {
-        val sb = StringBuilder(value.length + 4)
-        sb.append('"')
-        for (ch in value) {
-            when (ch) {
-                '"' -> sb.append("\\\"")
-                '\\' -> sb.append("\\\\")
-                '\b' -> sb.append("\\b")
-                '\u000C' -> sb.append("\\f")
-                '\n' -> sb.append("\\n")
-                '\r' -> sb.append("\\r")
-                '\t' -> sb.append("\\t")
-                else -> if (ch.code < 0x20) {
-                    sb.append(String.format("\\u%04x", ch.code))
-                } else {
-                    sb.append(ch)
-                }
-            }
-        }
-        sb.append('"')
-        return sb.toString()
-    }
+    private fun quote(value: String): String = quoteJson(value)
 
     private class JsonParser(private val src: String) {
         private var pos = 0

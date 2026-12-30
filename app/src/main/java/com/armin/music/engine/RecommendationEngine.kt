@@ -5,16 +5,18 @@ import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sqrt
 import kotlin.math.tanh
 import kotlin.random.Random
 
 /**
  * Pure-Kotlin recommendation engine implementing:
- * - Implicit feedback weights
- * - 30-day half-life time-decayed affinity over 90-day window
+ * - Implicit feedback weights with forgiving skip half-life & grace threshold
+ * - 30-day half-life positive affinity over 90-day window + 14-day skip decay
  * - EWMA session & time-bucket taste vectors with 45-min session reset
- * - Laplace-smoothed normalized Markov transition graph
- * - Cooldown scaling for small libraries, 80/20 rediscovery split, and empty-pool fallback
+ * - Confidence-damped Laplace Markov transition graph
+ * - Duplicate-twin suppression, multi-artist cooldown, novelty boost, soft recency fatigue,
+ *   distinct MOOD_MIX weighting, 80/20 rediscovery split, and empty-pool fallback
  */
 class RecommendationEngine(
     private val random: Random = Random.Default,
@@ -29,6 +31,8 @@ class RecommendationEngine(
         val featureVersion: Int,
         val lastPlayedAt: Long,
         val isAvailable: Boolean = true,
+        val title: String = "",
+        val playCount: Int = 0,
     )
 
     data class PlayEventRecord(
@@ -81,6 +85,7 @@ class RecommendationEngine(
         val recentEvents90d: List<PlayEventRecord>,
         val transitionsFromPrev: List<TransitionRecord>,
         val nowMs: Long,
+        val mode: QueueMode = QueueMode.LIBRARY,
     )
 
     data class PickResult(
@@ -235,12 +240,53 @@ class RecommendationEngine(
         return sum
     }
 
+    internal fun computePositiveAffinity(
+        events: List<PlayEventRecord>,
+        nowMs: Long,
+    ): Double {
+        if (events.isEmpty()) return 0.0
+        var sum = 0.0
+        for (event in events) {
+            if (!event.weight.isFinite() || event.weight <= 0f) continue
+            val ageMs = nowMs - event.timestamp
+            if (ageMs > NINETY_DAYS_MS) continue
+            val daysAgo = max(0.0, ageMs.toDouble() / MILLIS_PER_DAY)
+            sum += event.weight.toDouble() * exp(-DECAY_LAMBDA * daysAgo)
+        }
+        return sum
+    }
+
+    internal fun computeSkipLoad(
+        events: List<PlayEventRecord>,
+        nowMs: Long,
+    ): Double {
+        if (events.isEmpty()) return 0.0
+        var negSum = 0.0
+        var posHeal = 0.0
+        for (event in events) {
+            if (!event.weight.isFinite()) continue
+            val ageMs = nowMs - event.timestamp
+            if (ageMs > NINETY_DAYS_MS) continue
+            val daysAgo = max(0.0, ageMs.toDouble() / MILLIS_PER_DAY)
+            if (event.weight < STRONG_SKIP_WEIGHT_THRESHOLD) {
+                negSum += (-event.weight.toDouble()) * exp(-SKIP_DECAY_LAMBDA * daysAgo)
+            } else if (event.weight > 0f) {
+                posHeal += event.weight.toDouble() * exp(-SKIP_DECAY_LAMBDA * daysAgo)
+            }
+        }
+        return max(0.0, negSum - 0.25 * posHeal)
+    }
+
     fun positiveAffinityScore(affinity: Double): Float {
         return tanh(max(0.0, affinity) / 10.0).toFloat()
     }
 
     fun skipPenaltyScore(affinity: Double): Float {
         return tanh(max(0.0, -affinity) / 5.0).toFloat()
+    }
+
+    internal fun forgivenSkipPenaltyScore(skipLoad: Double): Float {
+        return tanh(max(0.0, skipLoad - SKIP_GRACE_WEIGHT) / 5.5).toFloat()
     }
 
     fun transitionScore(
@@ -277,28 +323,80 @@ class RecommendationEngine(
         return ((pCandidate / maxP) * reliability).toFloat().coerceIn(0.0f, 1.0f)
     }
 
+    private fun boundedTransitionScore(
+        candidateId: Long,
+        transitionsFromPrev: List<TransitionRecord>,
+    ): Float {
+        val edge = transitionsFromPrev.firstOrNull { it.toTrackId == candidateId }
+        val edgeSuccess = edge?.successCount?.coerceAtLeast(0) ?: 0
+        if (edgeSuccess <= 0) return 0.0f
+        val raw = transitionScore(candidateId, transitionsFromPrev)
+        val confidence = sqrt(min(1.0f, edgeSuccess.toFloat() / TRANSITION_CONFIDENCE_FULL_COUNT))
+        return (raw * confidence).coerceIn(0.0f, 1.0f)
+    }
+
     fun metaSimilarity(
         candidate: TrackCandidate,
         anchor: TrackCandidate?,
     ): Float {
         if (anchor == null) return 0.0f
         var score = 0.0f
-        val sameGenre = !candidate.genre.isNullOrBlank() &&
-            !anchor.genre.isNullOrBlank() &&
-            candidate.genre.equals(anchor.genre, ignoreCase = true)
-        val sameFolder = candidate.folder.isNotBlank() &&
-            anchor.folder.isNotBlank() &&
-            candidate.folder.equals(anchor.folder, ignoreCase = true)
-        if (sameGenre || sameFolder) {
-            score += 0.5f
+        val candArtists = TrackMetadataNormalizer.parseArtists(candidate.artist)
+        val anchorArtists = TrackMetadataNormalizer.parseArtists(anchor.artist)
+        if (candArtists.isNotEmpty() && candArtists.any { it in anchorArtists }) {
+            score += 0.40f
         }
-        if (anchor.durationMs > 0L) {
+        val candGenre = TrackMetadataNormalizer.cleanGenre(candidate.genre)
+        val anchorGenre = TrackMetadataNormalizer.cleanGenre(anchor.genre)
+        if (candGenre != null && anchorGenre != null && candGenre.equals(anchorGenre, ignoreCase = true)) {
+            score += 0.35f
+        }
+        if (TrackMetadataNormalizer.isMeaningfulFolder(candidate.folder) &&
+            TrackMetadataNormalizer.isMeaningfulFolder(anchor.folder) &&
+            candidate.folder.equals(anchor.folder, ignoreCase = true)
+        ) {
+            score += 0.25f
+        }
+        if (anchor.durationMs > 0L && candidate.durationMs > 0L) {
             val delta = abs(candidate.durationMs - anchor.durationMs).toDouble()
             if (delta <= 0.25 * anchor.durationMs.toDouble()) {
-                score += 0.5f
+                score += 0.25f
             }
         }
-        return score
+        return score.coerceIn(0.0f, 1.0f)
+    }
+
+    private fun areDuplicateTracks(
+        a: TrackCandidate,
+        b: TrackCandidate,
+    ): Boolean {
+        if (a.id == b.id) return true
+        if (a.title.isBlank() || b.title.isBlank()) return false
+        if (a.durationMs <= 0L || b.durationMs <= 0L) return false
+        if (abs(a.durationMs - b.durationMs) > DUPLICATE_DURATION_TOLERANCE_MS) return false
+
+        val sameCanonTitle =
+            TrackMetadataNormalizer.canonicalTitle(a.title) == TrackMetadataNormalizer.canonicalTitle(b.title)
+        if (!sameCanonTitle) return false
+
+        val artistsA = TrackMetadataNormalizer.parseArtists(a.artist)
+        val artistsB = TrackMetadataNormalizer.parseArtists(b.artist)
+        if (artistsA.isEmpty() || artistsB.isEmpty() || artistsA.any { it in artistsB }) {
+            return true
+        }
+
+        if (a.featureVersion > 0 && a.featureVersion == b.featureVersion) {
+            val sim = VectorMath.versionSafeSimilarity(
+                v = a.featureVec,
+                vVersion = a.featureVersion,
+                u = b.featureVec,
+                uVersion = b.featureVersion,
+            )
+            if (sim >= DUPLICATE_SIMILARITY_THRESHOLD) {
+                return true
+            }
+        }
+        return false
     }
 
     fun scoreCandidates(input: RecommendationInput): List<ScoredCandidate> {
@@ -306,27 +404,32 @@ class RecommendationEngine(
         val librarySize = available.size
         if (librarySize == 0) return emptyList()
 
-        val eligible = available.filter { it.id !in input.activeQueueIds }
+        val activeAnchors = available.filter { it.id in input.activeQueueIds }
+        val eligible = available.filter { candidate ->
+            candidate.id !in input.activeQueueIds &&
+                activeAnchors.none { anchor -> areDuplicateTracks(candidate, anchor) }
+        }
         if (eligible.isEmpty()) return emptyList()
 
         val activeSession = input.sessionTaste?.takeUnless { isSessionExpired(it, input.nowMs) }
         val eventsByTrack = input.recentEvents90d.groupBy { it.trackId }
 
-        val recentTrackLimit = min(15, max(1, librarySize / 2))
-        val recentTrackIds = input.recentPlayedTracks
-            .take(recentTrackLimit)
-            .map { it.id }
-            .toSet()
+        val recentTrackLimit = min(20, max(1, librarySize / 2))
+        val recentTracks = input.recentPlayedTracks.take(recentTrackLimit)
+        val recentTrackIds = recentTracks.map { it.id }.toSet()
 
-        val recentArtistLimit = min(2, librarySize / 4)
+        val recentArtistLimit = min(3, librarySize / 4)
         val recentArtists = if (recentArtistLimit > 0) {
             input.recentPlayedTracks
                 .take(recentArtistLimit)
-                .mapNotNull { it.artist.trim().lowercase().takeIf(String::isNotEmpty) }
-                .toSet()
+                .flatMapTo(HashSet()) { TrackMetadataNormalizer.parseArtists(it.artist) }
         } else {
             emptySet()
         }
+
+        val prioritizeTimeBucket = input.mode == QueueMode.MOOD_MIX && input.timeBucketTaste != null
+        val sessionWeight = if (prioritizeTimeBucket) 0.16f else 0.38f
+        val timeWeight = if (prioritizeTimeBucket) 0.40f else 0.18f
 
         return eligible.map { candidate ->
             val sSession = if (activeSession != null) {
@@ -358,24 +461,46 @@ class RecommendationEngine(
                 VectorMath.NEUTRAL_SIMILARITY
             }
 
-            val transScore = transitionScore(candidate.id, input.transitionsFromPrev)
-            val affinity = computeAffinity(eventsByTrack[candidate.id].orEmpty(), input.nowMs)
-            val posAff = positiveAffinityScore(affinity)
-            val skipPen = skipPenaltyScore(affinity)
+            val transScore = boundedTransitionScore(candidate.id, input.transitionsFromPrev)
+            val trackEvents = eventsByTrack[candidate.id].orEmpty()
+            val posAffRaw = computePositiveAffinity(trackEvents, input.nowMs)
+            val posAff = tanh(max(0.0, posAffRaw) / 12.0).toFloat()
+            val skipLoad = computeSkipLoad(trackEvents, input.nowMs)
+            val skipPen = forgivenSkipPenaltyScore(skipLoad)
             val metaSim = metaSimilarity(candidate, input.currentTrack)
 
-            val trackCooldown = if (candidate.id in recentTrackIds) 10.0f else 0.0f
-            val artistKey = candidate.artist.trim().lowercase()
-            val artistCooldown = if (artistKey.isNotEmpty() && artistKey in recentArtists) 0.25f else 0.0f
+            val isTrueUnplayed = candidate.playCount == 0 &&
+                candidate.lastPlayedAt == 0L &&
+                trackEvents.isEmpty()
+            val noveltyBoost = when {
+                isTrueUnplayed -> UNPLAYED_NOVELTY_BOOST
+                candidate.playCount == 1 -> ONE_PLAY_NOVELTY_BOOST
+                else -> 0.0f
+            }
+
+            val recencyFatigue = if (candidate.lastPlayedAt > 0L && input.nowMs > candidate.lastPlayedAt) {
+                val hoursSince = (input.nowMs - candidate.lastPlayedAt).toDouble() / MILLIS_PER_HOUR
+                (RECENCY_FATIGUE_WEIGHT * exp(-hoursSince / RECENCY_FATIGUE_TAU_HOURS)).toFloat()
+            } else {
+                0.0f
+            }
+
+            val isTrackCooldown = candidate.id in recentTrackIds ||
+                recentTracks.any { recent -> areDuplicateTracks(candidate, recent) }
+            val trackCooldown = if (isTrackCooldown) 10.0f else 0.0f
+            val candidateArtists = TrackMetadataNormalizer.parseArtists(candidate.artist)
+            val artistCooldown = if (candidateArtists.any { it in recentArtists }) 0.25f else 0.0f
             val cooldown = trackCooldown + artistCooldown
 
             val finalScore =
-                0.35f * sSession +
-                    0.20f * sTime +
-                    0.15f * transScore +
-                    0.15f * posAff +
-                    0.10f * metaSim -
-                    0.30f * skipPen -
+                sessionWeight * sSession +
+                    timeWeight * sTime +
+                    0.10f * transScore +
+                    0.12f * posAff +
+                    0.08f * metaSim +
+                    noveltyBoost -
+                    0.25f * skipPen -
+                    recencyFatigue -
                     cooldown
 
             ScoredCandidate(
@@ -431,11 +556,12 @@ class RecommendationEngine(
 
         val nonCooldown = scored.filter { it.cooldown < 10.0f }
         val useRediscovery = random.nextDouble() >= 0.80
+        val topK = if (nonCooldown.size >= 12) 4 else 3
 
         if (useRediscovery) {
             val rediscoveryPool = findRediscoveryPool(nonCooldown, input.nowMs)
             if (rediscoveryPool.isNotEmpty()) {
-                val chosen = sampleSoftmaxTopK(rediscoveryPool, topK = 3, temperature = SOFTMAX_TEMPERATURE)
+                val chosen = sampleSoftmaxTopK(rediscoveryPool, topK = topK, temperature = SOFTMAX_TEMPERATURE)
                 return PickResult(
                     selected = chosen.track,
                     usedRediscovery = true,
@@ -445,7 +571,7 @@ class RecommendationEngine(
             }
         }
 
-        val chosen = sampleSoftmaxTopK(nonCooldown, topK = 3, temperature = SOFTMAX_TEMPERATURE)
+        val chosen = sampleSoftmaxTopK(nonCooldown, topK = topK, temperature = SOFTMAX_TEMPERATURE)
         return PickResult(
             selected = chosen.track,
             usedRediscovery = false,
@@ -517,14 +643,25 @@ class RecommendationEngine(
         const val EARLY_SKIP_THRESHOLD_MS = 20_000L
         const val SESSION_TIMEOUT_MS = 45L * 60L * 1000L
         const val SESSION_ALPHA = 0.35f
-        const val SESSION_SKIP_BETA = 0.10f
+        const val SESSION_SKIP_BETA = 0.22f
         const val TIME_BUCKET_ALPHA = 0.08f
-        const val SOFTMAX_TEMPERATURE = 0.15
+        const val SOFTMAX_TEMPERATURE = 0.08
 
         const val MILLIS_PER_DAY = 86_400_000.0
+        const val MILLIS_PER_HOUR = 3_600_000.0
         const val NINETY_DAYS_MS = 90L * 86_400_000L
         const val FOURTEEN_DAYS_MS = 14L * 86_400_000L
         const val MAX_REDISCOVERY_SKIP_PENALTY = 0.45f
+        const val STRONG_SKIP_WEIGHT_THRESHOLD = -1.0f
+        const val SKIP_GRACE_WEIGHT = 1.25
+        const val TRANSITION_CONFIDENCE_FULL_COUNT = 3.0f
+        const val UNPLAYED_NOVELTY_BOOST = 0.10f
+        const val ONE_PLAY_NOVELTY_BOOST = 0.04f
+        const val RECENCY_FATIGUE_WEIGHT = 0.10
+        const val RECENCY_FATIGUE_TAU_HOURS = 2.5
+        const val DUPLICATE_DURATION_TOLERANCE_MS = 2_500L
+        const val DUPLICATE_SIMILARITY_THRESHOLD = 0.9992f
         val DECAY_LAMBDA: Double = ln(2.0) / 30.0
+        val SKIP_DECAY_LAMBDA: Double = ln(2.0) / 14.0
     }
 }

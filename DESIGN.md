@@ -31,11 +31,9 @@ Defined in `app/src/main/java/com/armin/music/ui/theme/Theme.kt`:
 Fallback artwork gradient pairs (`FallbackTones` in `TrackArtwork.kt`) use five muted studio tones (`#282828→#1A1A1A`, `#2E2722→#1B1816`, `#202D29→#161D1B`, `#292431→#19171E`, `#252932→#17191E`) so missing album art remains cohesive.
 
 ## 3. Logo & Adaptive Iconology
-- **Launcher Icon**: Adaptive icon (`mipmap-anydpi/ic_launcher.xml` & `ic_launcher_round.xml`) combining:
-  - `ic_launcher_background`: Studio obsidian radial dial (`#242A38 → #14161D → #101114`) with a faint outer ring.
-  - `ic_launcher_foreground`: Minimal geometric Armin center-parted golden bob (`#FCE498 → #E5AD55 → #C88732`), crisp `#F4F4F6` over-ear headphone band, `#EB5E55` tilted coral earcups (`±4°`), and a centered 3-bar equalizer (`#F4F4F6` outer, `#EB5E55` center).
-  - `ic_launcher_monochrome` & `ic_stat_armin`: Clean monochrome vector mask for Android themed icons and the `24dp` media notification small icon.
-- **In-App Mark**: `ic_armin_mark.xml` rendered via shared `ArminBrandMark` (`32dp` rounded container with `1dp` border) across Home, Library, and Settings headers.
+- **Launcher Icon**: Adaptive icon (`mipmap-anydpi/ic_launcher.xml` & `ic_launcher_round.xml`) featuring a clean monochrome high-contrast silhouette inspired by Armin with over-ear headphones and a centered 3-bar equalizer (`ic_launcher_background` solid crisp white canvas `#FFFFFF`, `ic_launcher_foreground` jet black `#000000`).
+- **Themed & Notification Masks**: `ic_launcher_monochrome` & `ic_stat_armin` provide clean white-alpha vector masks for Android themed icons and the `24dp` media notification small icon.
+- **In-App Mark**: `ic_armin_mark.xml` rendered via shared `ArminBrandMark` (`32dp` rounded mark) across Home, Library, and Settings headers.
 
 ## 4. Typography & Shapes
 - **Typography (`ArminMusicTypography`)**:
@@ -60,7 +58,7 @@ Fallback artwork gradient pairs (`FallbackTones` in `TrackArtwork.kt`) use five 
 - **Now Playing (`NowPlayingSheet`)**:
   - Dominant track art tint subtly backlights the top canvas (`extractMutedDominantColor`).
   - Playback controls: `Prev`, `Play/Pause`, `Next`, `Repeat-One`, `Like`, **Queue (`Up Next`)** with direct tap-to-jump (`skipToQueueItem`), and compact **`ⓘ` Algo Explainability trigger**.
-  - `TrackReasonDialog`: Shows queue mode, signal breakdown (`Session`, `Time of day`, `Transition flow`, `Long-term affinity`, `Style match`, `Skip penalty`, `Rediscovery` / `LRP fallback`), and feature version (`v2 bliss-rs` vs `v1 metadata`).
+  - `TrackReasonDialog`: Shows queue mode, dynamic signal weights (`0.38× Session / 0.18× Time` in Radio vs `0.40× Time / 0.16× Session` in Mood Mix, plus Transition flow, Long-term affinity, Meta & artist match, Skip penalty, Rediscovery / LRP fallback), and feature version (`v2 bliss-rs` vs `v1 metadata`).
 - **YouTube Audio Pull Modal (`+` & Android `ACTION_SEND` Share Sheet)**:
   - Accepts single video or playlist URLs (`NewPipeExtractor` chunked HTTP `Range` download into `Music/Armin`, artwork/metadata persisted via `YouTubeMetadataStore`).
   - Displays live item count & percentage bar plus explicit **Cancel / Cut** action (`cancelYouTubeImport`) so downloads abort cleanly mid-stream.

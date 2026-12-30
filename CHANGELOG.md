@@ -2,6 +2,24 @@
 
 All notable changes to **Armin** are documented in this file.
 
+## [0.2.0] - 2026-12-30
+
+### Added
+- **Bliss Vector Calibration (`FeatureSpaceCalibrator`)**: Per-dimension damped z-score projection across `v2 bliss-rs` vectors eliminates directional cone compression, restoring full acoustic separation across genres and automatically rebuilding `SESSION` / `TimeBucket` vectors from 90-day `play_events`.
+- **In-App Self-Updater**: Periodic 12-hour background update check (`CheckUpdateWorker`) against `version.json`, push update notifications with direct **Install update** + **Download page** actions, SHA-256 verified APK downloader, `FileProvider` installer (`AppUpdateInstaller`), and a Settings **App Updates** card.
+- **Cold-Start Discovery & Multi-Artist Intelligence (`TrackMetadataNormalizer`)**: Unplayed track novelty boosts (`+0.10` / `+0.04`), soft exponential recency fatigue, parsed multi-artist tokens (`feat.`, `ft.`, `x`, `,`, `&`), YouTube category/generic folder stripping, and duplicate-twin suppression.
+- **New Monochrome Brand Mark**: Updated vector emblem across launcher icons, notification small icon, and in-app headers.
+
+### Changed
+- **`QueueMode.MOOD_MIX` Distinction**: Weighted `MOOD_MIX` toward `timeBucketTaste` (`0.40× time + 0.16× session`) so Morning, Afternoon, Evening, and Late Night mixes diverge meaningfully from Radio (`0.38× session + 0.18× time`).
+- **Echo-Chamber & Skip Tuning**: Confidence-damped Markov transitions (`√(edgeOk/3)`), stronger negative skip steering (`SESSION_SKIP_BETA = 0.22`), 14-day skip half-life with 1-skip grace margin (`SKIP_GRACE_WEIGHT = 1.25`), mid-skip exclusion from skip penalties, and `SOFTMAX_TEMPERATURE = 0.08` across top-4 candidates (`>= 12` non-cooldown).
+
+### Fixed
+- **Live Prefetch & Instant Skip Pivot (`ArminPlaybackService`)**: Reduced lookahead to 1 upcoming item (`PREFETCH_THRESHOLD = 0`) and cleared speculative upcoming items before flushing manual skips so `EARLY_SKIP` updates `SESSION` before picking the replacement track.
+- **Backup JSON Hardening (`TasteBackupManager` / `TasteBackupResolver`)**: Excluded internal calibration markers from export, prioritized available/most-played tracks during signature resolution, added `±2.5s` fuzzy title matching, and guarded taste vectors against stale timestamps, downgrades, or dimension mismatches.
+- **PCM Fallback Guard (`BlissAudioAnalyzer`)**: Increased `MediaCodec` decode timeout to `60s` with a `128 MB` cache free-space check and `APPEND_OR_REPLACE` analysis scheduling after YouTube imports.
+- **Expanded Verification**: Grew JVM test suite to **41 tests across 9 suites**, including bliss-cone starvation simulation and backup duplicate-resolution coverage.
+
 ## [0.1.0] - 2026-12-30
 
 ### Added

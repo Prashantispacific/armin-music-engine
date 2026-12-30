@@ -7,8 +7,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.armin.music.AppContainer
+import com.armin.music.BuildConfig
 import com.armin.music.data.db.TrackDao
 import com.armin.music.data.db.TrackEntity
+import com.armin.music.data.update.ApkDownloadOutcome
+import com.armin.music.data.update.AppReleaseInfo
+import com.armin.music.data.update.AppUpdateChecker
+import com.armin.music.data.update.UpdateCheckResult
+import com.armin.music.data.update.UpdateNotificationHelper
 import com.armin.music.data.youtube.YouTubeAudioExtractor
 import com.armin.music.engine.HomeGreetingProvider
 import com.armin.music.engine.RecommendationEngine
@@ -37,6 +43,22 @@ data class YouTubeImportUiState(
     val errorText: String? = null,
 )
 
+data class AppUpdateUiState(
+    val currentVersionName: String = BuildConfig.VERSION_NAME,
+    val currentVersionCode: Int = BuildConfig.VERSION_CODE,
+    val isChecking: Boolean = false,
+    val isDownloading: Boolean = false,
+    val downloadFraction: Float = 0f,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val isDialogOpen: Boolean = false,
+    val availableRelease: AppReleaseInfo? = null,
+    val downloadedApkReady: Boolean = false,
+    val statusText: String? = null,
+    val errorText: String? = null,
+    val lastCheckedAtMs: Long = 0L,
+)
+
 data class LibraryUiState(
     val allTracks: List<TrackEntity> = emptyList(),
     val tracks: List<TrackEntity> = emptyList(),
@@ -54,6 +76,7 @@ data class LibraryUiState(
     val radioPreviewTracks: List<TrackEntity> = emptyList(),
     val moodMixPreviewTracks: List<TrackEntity> = emptyList(),
     val youtubeImport: YouTubeImportUiState = YouTubeImportUiState(),
+    val appUpdate: AppUpdateUiState = AppUpdateUiState(),
 )
 
 class LibraryViewModel(
@@ -68,7 +91,24 @@ class LibraryViewModel(
     private val radioPreviewTracks = MutableStateFlow<List<TrackEntity>>(emptyList())
     private val moodMixPreviewTracks = MutableStateFlow<List<TrackEntity>>(emptyList())
     private val youtubeImport = MutableStateFlow(YouTubeImportUiState())
+    private val appUpdate = MutableStateFlow(
+        AppUpdateUiState(
+            lastCheckedAtMs = container.appUpdateChecker.getLastCheckedAtMs(),
+            availableRelease = container.appUpdateChecker.getCachedAvailableRelease(),
+        ),
+    )
     private var youtubeImportJob: Job? = null
+    private var updateDownloadJob: Job? = null
+    private var updateCheckJob: Job? = null
+
+    init {
+        val cached = appUpdate.value.availableRelease
+        if (cached != null) {
+            val ready = container.appUpdateInstaller.cachedApkIfValid(cached) != null
+            appUpdate.value = appUpdate.value.copy(downloadedApkReady = ready)
+        }
+        autoCheckUpdatesIfNeeded()
+    }
 
     private val libraryDataFlow = combine(
         container.trackDao.observeAvailableTracks(),
@@ -106,6 +146,7 @@ class LibraryViewModel(
         radioPreviewTracks,
         moodMixPreviewTracks,
         youtubeImport,
+        appUpdate,
     ) { values ->
         val snapshot = values[0] as LibrarySnapshot
         val now = System.currentTimeMillis()
@@ -127,6 +168,7 @@ class LibraryViewModel(
             radioPreviewTracks = values[6] as List<TrackEntity>,
             moodMixPreviewTracks = values[7] as List<TrackEntity>,
             youtubeImport = values[8] as YouTubeImportUiState,
+            appUpdate = values[9] as AppUpdateUiState,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -353,7 +395,7 @@ class LibraryViewModel(
                 }
                 container.mediaStoreScanner.scanAndSync()
                 container.recommenderRepository.ensureFallbackFeatures()
-                AnalyzeLibraryWorker.enqueue(getApplication())
+                AnalyzeLibraryWorker.enqueue(getApplication(), appendIfActive = true)
 
                 val message = buildString {
                     append("Added ${summary.downloadedCount} track")
@@ -406,6 +448,228 @@ class LibraryViewModel(
                 backupStatus.value = "Import failed: ${err.localizedMessage ?: "invalid backup"}"
             }
         }
+    }
+
+    fun autoCheckUpdatesIfNeeded() {
+        if (!container.appUpdateChecker.shouldAutoCheck()) return
+        checkForUpdates(manual = false)
+    }
+
+    fun checkForUpdates(manual: Boolean = true) {
+        if (updateCheckJob?.isActive == true) return
+        updateCheckJob = viewModelScope.launch {
+            appUpdate.value = appUpdate.value.copy(
+                isChecking = true,
+                errorText = if (manual) null else appUpdate.value.errorText,
+                statusText = if (manual) "Checking for updates..." else appUpdate.value.statusText,
+            )
+            when (val result = container.appUpdateChecker.checkForUpdates(forceNetwork = manual)) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    val release = result.release
+                    val cachedApk = container.appUpdateInstaller.cachedApkIfValid(release)
+                    val shouldOpenDialog = manual || !container.appUpdateChecker.isVersionDismissed(release.versionCode)
+                    appUpdate.value = appUpdate.value.copy(
+                        isChecking = false,
+                        availableRelease = release,
+                        downloadedApkReady = cachedApk != null,
+                        isDialogOpen = shouldOpenDialog || appUpdate.value.isDialogOpen,
+                        lastCheckedAtMs = result.checkedAtMs,
+                        statusText = "Armin v${release.versionName} is ready to install.",
+                        errorText = null,
+                    )
+                    if (container.appUpdateChecker.shouldShowNotificationFor(release.versionCode)) {
+                        val posted = UpdateNotificationHelper.showUpdateAvailableNotification(
+                            context = getApplication(),
+                            release = release,
+                        )
+                        if (posted) {
+                            container.appUpdateChecker.markNotified(release.versionCode)
+                        }
+                    }
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    UpdateNotificationHelper.cancelUpdateNotification(getApplication())
+                    appUpdate.value = appUpdate.value.copy(
+                        isChecking = false,
+                        availableRelease = null,
+                        downloadedApkReady = false,
+                        lastCheckedAtMs = result.checkedAtMs,
+                        statusText = if (manual) {
+                            "You're up to date (v${result.currentVersionName})."
+                        } else {
+                            appUpdate.value.statusText
+                        },
+                        errorText = null,
+                    )
+                }
+                is UpdateCheckResult.Error -> {
+                    appUpdate.value = appUpdate.value.copy(
+                        isChecking = false,
+                        statusText = if (manual) null else appUpdate.value.statusText,
+                        errorText = if (manual) result.message else appUpdate.value.errorText,
+                    )
+                }
+            }
+        }
+    }
+
+    fun handleUpdateNotificationLaunch(startInstallImmediately: Boolean) {
+        val cached = appUpdate.value.availableRelease ?: container.appUpdateChecker.getCachedAvailableRelease()
+        if (cached != null) {
+            val ready = container.appUpdateInstaller.cachedApkIfValid(cached) != null
+            appUpdate.value = appUpdate.value.copy(
+                availableRelease = cached,
+                downloadedApkReady = ready,
+                isDialogOpen = true,
+                errorText = null,
+            )
+            if (startInstallImmediately) {
+                downloadAndInstallUpdate()
+            }
+        } else {
+            viewModelScope.launch {
+                val result = container.appUpdateChecker.checkForUpdates(forceNetwork = true)
+                if (result is UpdateCheckResult.UpdateAvailable) {
+                    val ready = container.appUpdateInstaller.cachedApkIfValid(result.release) != null
+                    appUpdate.value = appUpdate.value.copy(
+                        availableRelease = result.release,
+                        downloadedApkReady = ready,
+                        isDialogOpen = true,
+                        lastCheckedAtMs = result.checkedAtMs,
+                        errorText = null,
+                    )
+                    if (startInstallImmediately) {
+                        downloadAndInstallUpdate()
+                    }
+                }
+            }
+        }
+    }
+
+    fun openUpdateDialog() {
+        val release = appUpdate.value.availableRelease ?: container.appUpdateChecker.getCachedAvailableRelease()
+        if (release == null) {
+            checkForUpdates(manual = true)
+            return
+        }
+        val ready = container.appUpdateInstaller.cachedApkIfValid(release) != null
+        appUpdate.value = appUpdate.value.copy(
+            availableRelease = release,
+            downloadedApkReady = ready,
+            isDialogOpen = true,
+            errorText = null,
+        )
+    }
+
+    fun dismissUpdateDialog() {
+        appUpdate.value.availableRelease?.let { release ->
+            container.appUpdateChecker.dismissVersionForNow(release.versionCode)
+        }
+        appUpdate.value = appUpdate.value.copy(isDialogOpen = false)
+    }
+
+    fun cancelUpdateDownload() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        appUpdate.value = appUpdate.value.copy(
+            isDownloading = false,
+            downloadFraction = 0f,
+            downloadedBytes = 0L,
+            statusText = "Update download cancelled.",
+        )
+    }
+
+    fun downloadAndInstallUpdate() {
+        val release = appUpdate.value.availableRelease ?: return
+        if (updateDownloadJob?.isActive == true) return
+
+        updateDownloadJob = viewModelScope.launch {
+            val installer = container.appUpdateInstaller
+            val cached = installer.cachedApkIfValid(release)
+            if (cached != null) {
+                launchVerifiedApkOrSettings(cached, release)
+                return@launch
+            }
+
+            appUpdate.value = appUpdate.value.copy(
+                isDownloading = true,
+                downloadFraction = 0f,
+                downloadedBytes = 0L,
+                totalBytes = release.sizeBytes,
+                statusText = "Downloading Armin v${release.versionName}...",
+                errorText = null,
+            )
+
+            try {
+                val outcome = installer.downloadAndVerifyApk(release) { downloaded, total ->
+                    val effectiveTotal = total.coerceAtLeast(release.sizeBytes)
+                    val fraction = if (effectiveTotal > 0L) {
+                        (downloaded.toFloat() / effectiveTotal.toFloat()).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+                    appUpdate.value = appUpdate.value.copy(
+                        downloadedBytes = downloaded,
+                        totalBytes = effectiveTotal,
+                        downloadFraction = fraction,
+                    )
+                }
+
+                when (outcome) {
+                    is ApkDownloadOutcome.ReadyToInstall -> {
+                        launchVerifiedApkOrSettings(outcome.apkFile, release)
+                    }
+                    is ApkDownloadOutcome.Error -> {
+                        appUpdate.value = appUpdate.value.copy(
+                            isDownloading = false,
+                            statusText = null,
+                            errorText = outcome.message,
+                        )
+                    }
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            }
+        }
+    }
+
+    private fun launchVerifiedApkOrSettings(apkFile: java.io.File, release: AppReleaseInfo) {
+        val installer = container.appUpdateInstaller
+        if (!installer.canInstallPackages()) {
+            installer.launchInstallPermissionSettings()
+            appUpdate.value = appUpdate.value.copy(
+                isDownloading = false,
+                downloadFraction = 1f,
+                downloadedApkReady = true,
+                statusText = "Verified SHA-256 · Allow 'Install unknown apps' for Armin, then tap Install APK.",
+                errorText = null,
+            )
+            return
+        }
+
+        val launched = installer.launchApkInstaller(apkFile)
+        if (launched) {
+            UpdateNotificationHelper.cancelUpdateNotification(getApplication())
+            appUpdate.value = appUpdate.value.copy(
+                isDownloading = false,
+                downloadFraction = 1f,
+                downloadedApkReady = true,
+                statusText = "Verified v${release.versionName} · Opening Android installer...",
+                errorText = null,
+            )
+        } else {
+            appUpdate.value = appUpdate.value.copy(
+                isDownloading = false,
+                downloadedApkReady = true,
+                errorText = "Unable to open Android installer. Use Open Download Page instead.",
+            )
+        }
+    }
+
+    fun openUpdateDownloadPage() {
+        val url = appUpdate.value.availableRelease?.releasePageUrl
+            ?: AppUpdateChecker.DEFAULT_DOWNLOAD_PAGE_URL
+        container.appUpdateInstaller.openDownloadPage(url)
     }
 
     private data class LibrarySnapshot(

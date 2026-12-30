@@ -1,15 +1,15 @@
 # Armin - The Music Engine
 
 ![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-34C77B?style=flat-square)
-![Version](https://img.shields.io/badge/Version-v0.1.0-EB5E55?style=flat-square)
+![Version](https://img.shields.io/badge/Version-v0.2.0-EB5E55?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)
-![Tests](https://img.shields.io/badge/Tests-30%20Passing-34C77B?style=flat-square)
+![Tests](https://img.shields.io/badge/Tests-41%20Passing-34C77B?style=flat-square)
 
 An **offline-first Android music player** with an **on-device recommendation engine** and built-in **YouTube audio importing** — no cloud account, no ads, and zero tracking.
 
-Armin listens to your acoustic taste (`bliss-rs` + `MediaCodec` WAV fallback), time-of-day habits, and song-to-song transitions to keep the queue feeling right, while letting you pull new songs straight from YouTube whenever you want.
+Armin listens to your acoustic taste (calibrated `bliss-rs` + `MediaCodec` WAV fallback), time-of-day habits, and song-to-song transitions to keep the queue feeling right, notifies you when new APK releases arrive, and lets you pull new songs straight from YouTube whenever you want.
 
-> **Download**: Grab the latest **`Armin-v0.1.0-release.apk`** from [GitHub Releases](https://github.com/Prashantispacific/armin-music-engine/releases/latest).
+> **Download**: Grab the latest **`Armin-v0.2.0-release.apk`** from [GitHub Releases](https://github.com/Prashantispacific/armin-music-engine/releases/latest) or [armin-music.netlify.app/download](https://armin-music.netlify.app/download).
 
 ---
 
@@ -25,8 +25,8 @@ Open Armin and your local audio tracks are automatically scanned (`MediaStore`).
 
 ### 3. Adaptive Radio & Time-of-Day Mixes
 - Tap any track, **Armin Radio**, or your current time mix (**Morning / Afternoon / Evening / Late Night Mix**) to start an adaptive queue.
-- **Reads the room**: Completes and replays strengthen the active 45-minute session (`α = 0.35`); early skips (`< 20s` or `< 20%`) steer the queue away (`β = 0.10`) and refresh upcoming tracks immediately.
-- **Rediscovery (`80/20`)**: Periodically resurfaces well-liked tracks you haven't heard in 14+ days while filtering out tracks you repeatedly skip.
+- **Reads the room**: Completes and replays strengthen the active 45-minute session (`α = 0.35`); early skips (`< 20s` or `< 20%`) steer the queue away (`β = 0.22`) and discard stale upcoming tracks to pick fresh immediately.
+- **Balanced discovery & cooldowns**: Cold-start novelty bonuses surface unheard songs, `bliss-rs` vectors are zero-centered/calibrated against library bias, duplicate twins share cooldowns, and `80/20` rediscovery brings back forgotten 14+ day tracks without trapping you in loops.
 - **Never stalls**: Cycles smoothly even on tiny libraries or past the end of your full catalog.
 
 ### 4. Inspect *Why* Any Song Is Playing (`ⓘ`)
@@ -51,16 +51,16 @@ Open **Settings** to view:
 ```powershell
 $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
 
-# Run all 30 tests, Lint checks, and build Armin-v0.1.0-debug.apk
+# Run all 41 tests, Lint checks, and build Armin-v0.2.0-debug.apk
 .\gradlew.bat testDebugUnitTest lintDebug assembleDebug
 
-# Build minified release APK (Armin-v0.1.0-release.apk)
+# Build minified release APK (Armin-v0.2.0-release.apk)
 .\gradlew.bat assembleRelease
 ```
 
 ### Install on a USB-Connected Android Phone
 ```powershell
-& "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" install -r "app\build\outputs\apk\release\Armin-v0.1.0-release.apk"
+& "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" install -r "app\build\outputs\apk\release\Armin-v0.2.0-release.apk"
 ```
 
 ---

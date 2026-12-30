@@ -311,6 +311,9 @@ interface PlayEventDao {
     @Query("SELECT * FROM play_events WHERE timestamp >= :sinceTimestamp ORDER BY timestamp DESC")
     suspend fun getEventsSince(sinceTimestamp: Long): List<PlayEventEntity>
 
+    @Query("SELECT * FROM play_events WHERE timestamp >= :sinceTimestamp ORDER BY timestamp ASC")
+    suspend fun getEventsSinceAscending(sinceTimestamp: Long): List<PlayEventEntity>
+
     @Query("SELECT * FROM play_events ORDER BY timestamp DESC")
     fun observeAllEvents(): Flow<List<PlayEventEntity>>
 
@@ -362,4 +365,7 @@ interface TasteVectorDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: TasteVectorEntity)
+
+    @Query("DELETE FROM taste_vectors WHERE `key` = :key")
+    suspend fun deleteByKey(key: String)
 }

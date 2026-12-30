@@ -192,6 +192,27 @@ class ArminPlaybackService : MediaSessionService() {
     ) {
         val timeline = rawPlayer.currentTimeline
         val curIdx = rawPlayer.currentMediaItemIndex
+        val gen = ++queueGeneration
+
+        if (queueMode != QueueMode.LIBRARY) {
+            // Drop stale speculative upcoming tracks so skip feedback updates SESSION before picking the replacement.
+            if (curIdx != C.INDEX_UNSET && rawPlayer.mediaItemCount > curIdx + 1) {
+                rawPlayer.removeMediaItems(curIdx + 1, rawPlayer.mediaItemCount)
+            }
+            tracker.flushManualSkipAndRun(
+                nextTrackId = null,
+                nextDurationMs = 0L,
+                isPlaying = rawPlayer.isPlaying,
+            ) {
+                prefetchUpcomingIfNeeded(rawPlayer, recommenderRepo, gen)
+                if (gen == queueGeneration && rawPlayer.hasNextMediaItem()) {
+                    rawPlayer.seekToNextMediaItem()
+                    rawPlayer.play()
+                }
+            }
+            return
+        }
+
         val nextIndex = if (!timeline.isEmpty && curIdx != C.INDEX_UNSET) {
             timeline.getNextWindowIndex(curIdx, Player.REPEAT_MODE_OFF, rawPlayer.shuffleModeEnabled)
         } else {
@@ -207,22 +228,11 @@ class ArminPlaybackService : MediaSessionService() {
             ?.getLong(EXTRA_DURATION_MS, 0L)
             ?.takeIf { it > 0L } ?: 0L
 
-        if (nextItem != null && queueMode != QueueMode.LIBRARY && rawPlayer.mediaItemCount > nextIndex + 1) {
-            rawPlayer.removeMediaItems(nextIndex + 1, rawPlayer.mediaItemCount)
-        }
-        val gen = ++queueGeneration
-
         tracker.flushManualSkipAndRun(
             nextTrackId = nextId,
             nextDurationMs = nextDurationMs,
             isPlaying = rawPlayer.isPlaying,
-        ) {
-            prefetchUpcomingIfNeeded(rawPlayer, recommenderRepo, gen)
-            if (nextId == null && queueMode != QueueMode.LIBRARY && gen == queueGeneration && rawPlayer.hasNextMediaItem()) {
-                rawPlayer.seekToNextMediaItem()
-                rawPlayer.play()
-            }
-        }
+        ) {}
 
         if (nextItem != null) {
             rawPlayer.seekToNextMediaItem()
@@ -353,7 +363,7 @@ class ArminPlaybackService : MediaSessionService() {
     }
 
     companion object {
-        const val PREFETCH_THRESHOLD = 2
+        const val PREFETCH_THRESHOLD = 0
         const val MAX_PAST_QUEUE_ITEMS = 25
         const val CMD_SET_QUEUE_MODE = "com.armin.music.CMD_SET_QUEUE_MODE"
         const val CMD_TOGGLE_REPEAT_ONE = "com.armin.music.CMD_TOGGLE_REPEAT_ONE"

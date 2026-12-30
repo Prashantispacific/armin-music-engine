@@ -27,6 +27,8 @@ class RecommendationEngineTest {
         genre: String? = "Electronic",
         durationMs: Long = 180_000L,
         lastPlayedAt: Long = 0L,
+        title: String = "",
+        playCount: Int = 0,
     ) = TrackCandidate(
         id = id,
         artist = artist,
@@ -37,6 +39,8 @@ class RecommendationEngineTest {
         featureVersion = version,
         lastPlayedAt = lastPlayedAt,
         isAvailable = true,
+        title = title,
+        playCount = playCount,
     )
 
     @Test
@@ -368,6 +372,91 @@ class RecommendationEngineTest {
         )!!
         assertFalse(noOldPick.usedRediscovery)
         assertEquals(2L, noOldPick.selected.id)
+    }
+
+    @Test
+    fun `mood mix weights timeBucket higher than active session taste`() {
+        val engine = RecommendationEngine(Random(1))
+        val now = 100L * dayMs
+        val sessionTrack = candidate(1L, vec = floatArrayOf(1f, 0f, 0f), genre = null, folder = "Music", lastPlayedAt = now - 120_000L, playCount = 3)
+        val sessionAligned = candidate(2L, vec = floatArrayOf(0.95f, 0.3f, 0f), genre = null, folder = "Music", lastPlayedAt = now - 2L * dayMs, playCount = 3)
+        val morningAligned = candidate(3L, vec = floatArrayOf(0f, 1f, 0f), genre = null, folder = "Music", lastPlayedAt = now - 2L * dayMs, playCount = 3)
+
+        val sessionTaste = TasteVectorRecord("SESSION", floatArrayOf(1f, 0f, 0f), 2, now - 60_000L)
+        val morningTaste = TasteVectorRecord("MORNING", floatArrayOf(0f, 1f, 0f), 2, now - dayMs)
+
+        val radioScores = engine.scoreCandidates(
+            RecommendationInput(
+                candidates = listOf(sessionTrack, sessionAligned, morningAligned),
+                activeQueueIds = setOf(1L),
+                recentPlayedTracks = emptyList(),
+                currentTrack = sessionTrack,
+                sessionTaste = sessionTaste,
+                timeBucketTaste = morningTaste,
+                recentEvents90d = emptyList(),
+                transitionsFromPrev = emptyList(),
+                nowMs = now,
+                mode = QueueMode.RADIO,
+            ),
+        )
+        assertEquals(2L, radioScores.first().track.id)
+
+        val moodMixScores = engine.scoreCandidates(
+            RecommendationInput(
+                candidates = listOf(sessionTrack, sessionAligned, morningAligned),
+                activeQueueIds = setOf(1L),
+                recentPlayedTracks = emptyList(),
+                currentTrack = sessionTrack,
+                sessionTaste = sessionTaste,
+                timeBucketTaste = morningTaste,
+                recentEvents90d = emptyList(),
+                transitionsFromPrev = emptyList(),
+                nowMs = now,
+                mode = QueueMode.MOOD_MIX,
+            ),
+        )
+        assertEquals(3L, moodMixScores.first().track.id)
+    }
+
+    @Test
+    fun `single early skip keeps track rediscoverable while duplicate twins and multi-artist tokens respect cooldown`() {
+        val engine = RecommendationEngine(Random(3))
+        val now = 200L * dayMs
+        val sharedVec = floatArrayOf(1f, 0f, 0f)
+        val seed = candidate(1L, vec = sharedVec, artist = "KR\$NA, Seedhe Maut", genre = "People & Blogs", folder = "Music", title = "Collab Track", lastPlayedAt = now - 60_000L, playCount = 4)
+        val oneSkipOld = candidate(2L, vec = floatArrayOf(0.95f, 0.31f, 0f), artist = "Artist 2", genre = "Music", folder = "Music", title = "Old Gem", lastPlayedAt = now - 20L * dayMs, playCount = 1)
+        val sameArtistToken = candidate(3L, vec = floatArrayOf(0.9f, 0.4f, 0f), artist = "Seedhe Maut", genre = null, folder = "Music", title = "Solo Track", lastPlayedAt = now - 5L * dayMs, playCount = 2)
+        val exactDupOfSeed = candidate(4L, vec = sharedVec, artist = "KR\$NA, Seedhe Maut", genre = null, folder = "Music/Armin", title = "Collab Track (Official Video)", lastPlayedAt = 0L, playCount = 0)
+        val unplayedFresh = candidate(5L, vec = floatArrayOf(0.85f, 0.5f, 0f), artist = "Fresh Artist", genre = "People & Blogs", folder = "Music", title = "Unheard Song", lastPlayedAt = 0L, playCount = 0)
+
+        // Single early skip on oneSkipOld must stay below rediscovery block threshold, whereas noisy YT genre adds zero meta similarity
+        val events = listOf(PlayEventRecord(2L, now - 20L * dayMs, FeedbackKind.EARLY_SKIP.weight))
+        val scored = engine.scoreCandidates(
+            RecommendationInput(
+                candidates = listOf(seed, oneSkipOld, sameArtistToken, exactDupOfSeed, unplayedFresh),
+                activeQueueIds = setOf(1L),
+                recentPlayedTracks = listOf(seed),
+                currentTrack = seed,
+                sessionTaste = TasteVectorRecord("SESSION", sharedVec, 2, now),
+                timeBucketTaste = null,
+                recentEvents90d = events,
+                transitionsFromPrev = emptyList(),
+                nowMs = now,
+                mode = QueueMode.RADIO,
+            ),
+        )
+
+        // Exact duplicate #4 of active track #1 must be excluded
+        assertTrue(scored.none { it.track.id == 4L })
+        // Overlapping artist token "Seedhe Maut" triggers artist cooldown (+0.25)
+        val tokenScore = scored.first { it.track.id == 3L }
+        assertTrue(tokenScore.cooldown >= 0.25f)
+        // YouTube noise category "People & Blogs" must NOT give genre bonus
+        val freshScore = scored.first { it.track.id == 5L }
+        assertEquals(0.25f, freshScore.metaSimilarity, 1e-5f) // only duration match (+0.25)
+        // Single early skip stays eligible in 14d rediscovery pool
+        val rediscovery = engine.findRediscoveryPool(scored, now)
+        assertTrue(rediscovery.any { it.track.id == 2L })
     }
 
     @Test

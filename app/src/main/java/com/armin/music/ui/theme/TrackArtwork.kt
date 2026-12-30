@@ -10,7 +10,6 @@ import android.util.LruCache
 import android.util.Size
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
@@ -186,8 +185,7 @@ fun ArminBrandMark(
         contentScale = ContentScale.Crop,
         modifier = modifier
             .size(size)
-            .clip(RoundedCornerShape(cornerRadius))
-            .border(1.dp, MusicPalette.SubtleStroke, RoundedCornerShape(cornerRadius)),
+            .clip(RoundedCornerShape(cornerRadius)),
     )
 }
 

@@ -78,16 +78,25 @@ class AnalyzeLibraryWorker(
         private const val PREFS_NAME = "armin_analysis_prefs"
         private const val KEY_WAV_FALLBACK_RETRY_V1 = "wav_fallback_retry_v1"
 
-        fun enqueue(context: Context, forceReplace: Boolean = false) {
+        fun enqueue(
+            context: Context,
+            forceReplace: Boolean = false,
+            appendIfActive: Boolean = false,
+        ) {
             val constraints = Constraints.Builder()
                 .setRequiresBatteryNotLow(true)
                 .build()
             val request = OneTimeWorkRequestBuilder<AnalyzeLibraryWorker>()
                 .setConstraints(constraints)
                 .build()
+            val policy = when {
+                forceReplace -> ExistingWorkPolicy.REPLACE
+                appendIfActive -> ExistingWorkPolicy.APPEND_OR_REPLACE
+                else -> ExistingWorkPolicy.KEEP
+            }
             WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
                 UNIQUE_WORK_NAME,
-                if (forceReplace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
+                policy,
                 request,
             )
         }

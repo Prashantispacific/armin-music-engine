@@ -1,12 +1,14 @@
 package com.armin.music.data.audio
 
 import com.armin.music.data.db.TrackEntity
+import com.armin.music.engine.TrackMetadataNormalizer
 import com.armin.music.engine.VectorMath
 import kotlin.math.exp
 import kotlin.math.ln
 
 /**
- * Deterministic v1 fallback analyzer derived from track metadata (genre, artist, album, folder, duration).
+ * Deterministic v1 fallback analyzer derived from normalized track metadata
+ * (cleaned genre, parsed multi-artists, meaningful folder, album, duration).
  * Kept free of Android framework dependencies so it runs deterministically on JVM and device.
  */
 class MetadataFallbackAnalyzer : AudioAnalyzer {
@@ -34,14 +36,24 @@ class MetadataFallbackAnalyzer : AudioAnalyzer {
     ): FloatArray {
         val vec = FloatArray(VECTOR_DIMS)
 
-        genre?.let { addHashedTokens(vec, "genre", it, weight = 2.0f) }
-        if (artist.isNotBlank() && !artist.equals("Unknown Artist", ignoreCase = true)) {
-            addHashedTokens(vec, "artist", artist, weight = 1.5f)
+        TrackMetadataNormalizer.cleanGenre(genre)?.let { cleanGenre ->
+            addHashedTokens(vec, "genre", cleanGenre, weight = 2.0f)
         }
-        if (folder.isNotBlank()) {
+        val parsedArtists = TrackMetadataNormalizer.parseArtists(artist)
+        if (parsedArtists.isNotEmpty()) {
+            val perArtistWeight = 1.5f / parsedArtists.size.toFloat()
+            for (token in parsedArtists) {
+                addHashedTokens(vec, "artist", token, weight = perArtistWeight)
+            }
+        }
+        if (TrackMetadataNormalizer.isMeaningfulFolder(folder)) {
             addHashedTokens(vec, "folder", folder, weight = 1.1f)
         }
-        if (album.isNotBlank() && !album.equals("Unknown Album", ignoreCase = true)) {
+        if (album.isNotBlank() &&
+            !album.equals("Unknown Album", ignoreCase = true) &&
+            !album.equals("Music", ignoreCase = true) &&
+            !album.equals("YouTube", ignoreCase = true)
+        ) {
             addHashedTokens(vec, "album", album, weight = 0.8f)
         }
 

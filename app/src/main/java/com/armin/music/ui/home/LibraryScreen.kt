@@ -68,6 +68,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -301,6 +302,7 @@ fun LibraryScreen(
                     ArminTab.SETTINGS -> SettingsDebugScreen(
                         metrics = uiState.debugMetrics,
                         statusMessage = uiState.backupStatus,
+                        updateState = uiState.appUpdate,
                         onExportBackup = {
                             exportBackupLauncher.launch(TasteBackupManager.DEFAULT_FILENAME)
                         },
@@ -308,6 +310,9 @@ fun LibraryScreen(
                             importBackupLauncher.launch(arrayOf("application/json", "*/*"))
                         },
                         onRunAudioAnalysis = viewModel::triggerAudioAnalysis,
+                        onCheckForUpdates = { viewModel.checkForUpdates(manual = true) },
+                        onOpenUpdateDialog = viewModel::openUpdateDialog,
+                        onOpenDownloadPage = viewModel::openUpdateDownloadPage,
                     )
                 }
             }
@@ -403,6 +408,16 @@ fun LibraryScreen(
                 }
             },
             onDismiss = viewModel::dismissImportDialog,
+        )
+    }
+
+    if (uiState.appUpdate.isDialogOpen && uiState.appUpdate.availableRelease != null) {
+        AppUpdateDialog(
+            state = uiState.appUpdate,
+            onInstallInApp = viewModel::downloadAndInstallUpdate,
+            onCancelDownload = viewModel::cancelUpdateDownload,
+            onOpenDownloadPage = viewModel::openUpdateDownloadPage,
+            onDismiss = viewModel::dismissUpdateDialog,
         )
     }
 }
@@ -2185,4 +2200,171 @@ private fun YouTubeImportDialog(
             }
         },
     )
+}
+
+@Composable
+private fun AppUpdateDialog(
+    state: AppUpdateUiState,
+    onInstallInApp: () -> Unit,
+    onCancelDownload: () -> Unit,
+    onOpenDownloadPage: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val release = state.availableRelease ?: return
+    val sizeText = formatUpdateBytes(release.sizeBytes)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MusicPalette.SurfaceLow,
+        titleContentColor = MusicPalette.TextPrimary,
+        textContentColor = MusicPalette.TextSecondary,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = "Armin v${release.versionName} Available",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MusicPalette.TextPrimary,
+                    )
+                    val meta = buildString {
+                        append("v${state.currentVersionName} → v${release.versionName}")
+                        if (sizeText != null) append(" · $sizeText")
+                        if (!release.publishedAt.isNullOrBlank()) append(" · ${release.publishedAt}")
+                    }
+                    Text(
+                        text = meta,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MusicPalette.HealthyGreen,
+                    )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Close",
+                        tint = MusicPalette.TextSecondary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (release.notes.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        release.notes.forEach { note ->
+                            Text(
+                                text = "• $note",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MusicPalette.TextPrimary,
+                            )
+                        }
+                    }
+                }
+
+                if (state.isDownloading) {
+                    LinearProgressIndicator(
+                        progress = { state.downloadFraction.coerceIn(0f, 1f) },
+                        color = MusicPalette.HealthyGreen,
+                        trackColor = MusicPalette.SurfaceHigh,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(CircleShape),
+                    )
+                    val downloadedLabel = formatUpdateBytes(state.downloadedBytes) ?: "0 MB"
+                    val totalLabel = formatUpdateBytes(state.totalBytes)
+                    Text(
+                        text = if (totalLabel != null) {
+                            "Downloading APK: $downloadedLabel / $totalLabel"
+                        } else {
+                            "Downloading APK: $downloadedLabel"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MusicPalette.AccentGold,
+                    )
+                }
+
+                state.statusText?.let { status ->
+                    Text(
+                        text = status,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MusicPalette.HealthyGreen,
+                    )
+                }
+
+                state.errorText?.let { error ->
+                    Text(
+                        text = error,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MusicPalette.ErrorSoft,
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onOpenDownloadPage,
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "Open Download Page (Browser)",
+                        color = MusicPalette.TextPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (state.isDownloading) {
+                Button(
+                    onClick = onCancelDownload,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MusicPalette.SurfaceHigh,
+                        contentColor = MusicPalette.TextPrimary,
+                    ),
+                    shape = RoundedCornerShape(20.dp),
+                ) {
+                    Text("Cancel Download", fontWeight = FontWeight.Bold)
+                }
+            } else {
+                Button(
+                    onClick = onInstallInApp,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MusicPalette.HealthyGreen,
+                        contentColor = MusicPalette.AccentText,
+                    ),
+                    shape = RoundedCornerShape(20.dp),
+                ) {
+                    Text(
+                        text = if (state.downloadedApkReady) "Install APK" else "Install Update",
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(
+                    text = if (state.isDownloading) "Hide" else "Later",
+                    color = MusicPalette.TextSecondary,
+                )
+            }
+        },
+    )
+}
+
+private fun formatUpdateBytes(bytes: Long): String? {
+    if (bytes <= 0L) return null
+    val mb = bytes / (1024.0 * 1024.0)
+    return java.lang.String.format(java.util.Locale.US, "%.2f MB", mb)
 }

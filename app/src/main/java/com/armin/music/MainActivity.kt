@@ -8,6 +8,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import com.armin.music.data.update.UpdateNotificationHelper
 import com.armin.music.ui.home.LibraryScreen
 import com.armin.music.ui.home.LibraryViewModel
 import com.armin.music.ui.theme.ArminTheme
@@ -27,7 +28,7 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         if (savedInstanceState == null) {
-            handleShareIntent(intent)
+            handleIncomingIntent(intent)
         }
         setContent {
             ArminTheme {
@@ -39,7 +40,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleShareIntent(intent)
+        handleIncomingIntent(intent)
     }
 
     override fun onStart() {
@@ -47,11 +48,22 @@ class MainActivity : ComponentActivity() {
         appContainer.playbackController.connect()
     }
 
-    private fun handleShareIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_SEND && intent.type?.startsWith("text/") == true) {
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("text/") == true) {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
                 ?: intent.getStringExtra(Intent.EXTRA_SUBJECT)
             libraryViewModel.handleSharedText(sharedText)
+            return
+        }
+        if (intent.getBooleanExtra(UpdateNotificationHelper.EXTRA_OPEN_UPDATE_SHEET, false)) {
+            val startInstall = intent.getBooleanExtra(
+                UpdateNotificationHelper.EXTRA_START_UPDATE_NOW,
+                false,
+            )
+            intent.removeExtra(UpdateNotificationHelper.EXTRA_OPEN_UPDATE_SHEET)
+            intent.removeExtra(UpdateNotificationHelper.EXTRA_START_UPDATE_NOW)
+            libraryViewModel.handleUpdateNotificationLaunch(startInstallImmediately = startInstall)
         }
     }
 }

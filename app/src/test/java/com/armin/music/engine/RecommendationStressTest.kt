@@ -468,4 +468,106 @@ class RecommendationStressTest {
         assertEquals(expectedListenMs, snap.listenedMs)
         assertTrue(snap.listenedMs >= 0L)
     }
+
+    @Test
+    fun `calibrated bliss cone prevents echo chamber starvation over 90 radio steps`() {
+        val rng = Random(2026)
+        val rawCones = (1..45).map { idx ->
+            val vec = FloatArray(23)
+            // Dominant global Bliss-like offset across dims 1..9 so uncentered cosine collapses > 0.90
+            vec[1] = -0.37f
+            vec[2] = -0.30f
+            vec[3] = -0.38f
+            vec[7] = -0.33f
+            vec[8] = 0.35f
+            vec[9] = 0.35f
+            val cluster = idx % 4
+            vec[10 + cluster] = 0.08f * (if (cluster % 2 == 0) 1f else -1f)
+            vec[4] = -0.25f + (idx % 5) * 0.03f
+            vec[20] = (rng.nextFloat() - 0.5f) * 0.08f
+            VectorMath.l2Normalize(vec)
+        }
+        val model = FeatureSpaceCalibrator.fit(featureVersion = 2, vectors = rawCones)!!
+        val calibrated = rawCones.map { model.transform(it)!! }
+
+        var now = 200L * dayMs
+        val engine = RecommendationEngine(Random(42))
+        val tracks = (1..45).map { idx ->
+            val lockedIn = idx <= 18
+            TrackCandidate(
+                id = idx.toLong(),
+                artist = "Artist $idx",
+                folder = if (idx > 38) "Music/Armin" else "Music",
+                genre = "Music",
+                durationMs = 180_000L,
+                featureVec = calibrated[idx - 1],
+                featureVersion = 2,
+                lastPlayedAt = if (lockedIn) now - (idx * 60_000L) else 0L,
+                isAvailable = true,
+                title = "Track $idx",
+                playCount = if (lockedIn) 5 else 0,
+            )
+        }.toMutableList()
+
+        val events = mutableListOf<PlayEventRecord>()
+        val transitions = mutableMapOf<Long, MutableList<TransitionRecord>>()
+        for (idx in 1..18) {
+            repeat(5) { p ->
+                events += PlayEventRecord(idx.toLong(), now - (idx * 300_000L) - p * dayMs, FeedbackKind.COMPLETED.weight)
+            }
+            val nextIdx = if (idx == 18) 1 else idx + 1
+            transitions.getOrPut(idx.toLong()) { mutableListOf() }
+                .add(TransitionRecord(idx.toLong(), nextIdx.toLong(), successCount = 3, skipCount = 0))
+        }
+
+        val recent = ArrayDeque(tracks.take(18))
+        var cur = tracks.first()
+        var session = TasteVectorRecord("SESSION", cur.featureVec!!, 2, now)
+        val visited = mutableSetOf<Long>()
+        val unplayedSurfaced = mutableSetOf<Long>()
+
+        repeat(90) {
+            val pick = engine.pickNext(
+                RecommendationInput(
+                    candidates = tracks,
+                    activeQueueIds = setOf(cur.id),
+                    recentPlayedTracks = recent.toList(),
+                    currentTrack = cur,
+                    sessionTaste = session,
+                    timeBucketTaste = null,
+                    recentEvents90d = events.takeLast(500),
+                    transitionsFromPrev = transitions[cur.id].orEmpty(),
+                    nowMs = now,
+                    mode = QueueMode.RADIO,
+                ),
+            )!!
+            val next = pick.selected
+            visited += next.id
+            if (next.id > 18L) unplayedSurfaced += next.id
+            now += 180_000L
+            val tIdx = tracks.indexOfFirst { it.id == next.id }
+            val updated = next.copy(lastPlayedAt = now, playCount = next.playCount + 1)
+            tracks[tIdx] = updated
+            cur = updated
+            events += PlayEventRecord(cur.id, now, FeedbackKind.COMPLETED.weight)
+            recent.addFirst(cur)
+            while (recent.size > 20) recent.removeLast()
+            session = engine.updateTasteVectors(
+                currentSession = session,
+                currentBucket = null,
+                timeBucket = TimeBucket.EVENING,
+                trackVec = cur.featureVec,
+                trackFeatureVersion = 2,
+                feedback = FeedbackKind.COMPLETED,
+                isManualPlay = false,
+                nowMs = now,
+            ).first!!
+        }
+
+        assertTrue("Expected broad coverage (>= 35/45), got ${visited.size}/45", visited.size >= 35)
+        assertTrue(
+            "Expected unplayed cold-start tracks surfaced (>= 15/27), got ${unplayedSurfaced.size}/27",
+            unplayedSurfaced.size >= 15,
+        )
+    }
 }

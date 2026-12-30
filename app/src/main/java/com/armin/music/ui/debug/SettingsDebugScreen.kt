@@ -27,17 +27,24 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.armin.music.ui.home.AppUpdateUiState
 import com.armin.music.ui.theme.ArminBrandMark
 import com.armin.music.ui.theme.MusicPalette
+import java.text.DateFormat
+import java.util.Date
 import java.util.Locale
 
 @Composable
 fun SettingsDebugScreen(
     metrics: DebugMetricsSnapshot,
     statusMessage: String?,
+    updateState: AppUpdateUiState,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onRunAudioAnalysis: () -> Unit,
+    onCheckForUpdates: () -> Unit,
+    onOpenUpdateDialog: () -> Unit,
+    onOpenDownloadPage: () -> Unit,
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -271,6 +278,126 @@ fun SettingsDebugScreen(
                     InsightRow("Completion Rate", formatPercent(metrics.completionRate))
                     InsightRow("Songs Played (7 days)", metrics.uniqueTracksPlayed7d.toString())
                     InsightRow("Analysis Failed", metrics.failedAnalysisTracks.toString())
+                }
+            }
+        }
+
+        item {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MusicPalette.SurfaceLow,
+                border = BorderStroke(1.dp, MusicPalette.SubtleStroke),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "App Updates",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MusicPalette.TextPrimary,
+                            )
+                            Text(
+                                text = "Installed: v${updateState.currentVersionName} (build ${updateState.currentVersionCode})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MusicPalette.TextSecondary,
+                            )
+                        }
+                        if (updateState.availableRelease != null) {
+                            Text(
+                                text = "v${updateState.availableRelease.versionName} available",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MusicPalette.HealthyGreen,
+                            )
+                        }
+                    }
+
+                    if (updateState.lastCheckedAtMs > 0L) {
+                        val checkedLabel = DateFormat.getDateTimeInstance(
+                            DateFormat.SHORT,
+                            DateFormat.SHORT,
+                        ).format(Date(updateState.lastCheckedAtMs))
+                        Text(
+                            text = "Last checked: $checkedLabel",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MusicPalette.TextMuted,
+                        )
+                    }
+
+                    updateState.statusText?.let { status ->
+                        Text(
+                            text = status,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (updateState.availableRelease != null) {
+                                MusicPalette.HealthyGreen
+                            } else {
+                                MusicPalette.TextSecondary
+                            },
+                        )
+                    }
+
+                    updateState.errorText?.let { error ->
+                        Text(
+                            text = error,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MusicPalette.ErrorSoft,
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (updateState.availableRelease != null) {
+                            Button(
+                                onClick = onOpenUpdateDialog,
+                                shape = RoundedCornerShape(24.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MusicPalette.HealthyGreen,
+                                    contentColor = MusicPalette.AccentText,
+                                ),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Update to v${updateState.availableRelease.versionName}", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        Button(
+                            onClick = onCheckForUpdates,
+                            enabled = !updateState.isChecking,
+                            shape = RoundedCornerShape(24.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MusicPalette.SurfaceHigh,
+                                contentColor = MusicPalette.TextPrimary,
+                            ),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(
+                                text = if (updateState.isChecking) "Checking..." else "Check for Updates",
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onOpenDownloadPage,
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "Open Download Site (armin-music.netlify.app)",
+                            color = MusicPalette.TextSecondary,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
                 }
             }
         }

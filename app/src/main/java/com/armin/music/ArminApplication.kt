@@ -11,11 +11,14 @@ import com.armin.music.data.db.TasteVectorDao
 import com.armin.music.data.db.TrackDao
 import com.armin.music.data.db.TransitionDao
 import com.armin.music.data.scanner.MediaStoreScanner
+import com.armin.music.data.update.AppUpdateChecker
+import com.armin.music.data.update.AppUpdateInstaller
 import com.armin.music.data.youtube.YouTubeAudioExtractor
 import com.armin.music.data.youtube.YouTubeMetadataStore
 import com.armin.music.engine.RecommendationEngine
 import com.armin.music.engine.RecommenderRepository
 import com.armin.music.playback.PlaybackController
+import com.armin.music.worker.CheckUpdateWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -73,6 +76,14 @@ class AppContainer(context: Context) {
     val youTubeAudioExtractor: YouTubeAudioExtractor by lazy {
         YouTubeAudioExtractor(appContext, youtubeMetadataStore)
     }
+
+    val appUpdateChecker: AppUpdateChecker by lazy {
+        AppUpdateChecker(appContext)
+    }
+
+    val appUpdateInstaller: AppUpdateInstaller by lazy {
+        AppUpdateInstaller(appContext)
+    }
 }
 
 class ArminApplication : Application() {
@@ -82,5 +93,6 @@ class ArminApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        CheckUpdateWorker.schedulePeriodic(this)
     }
 }

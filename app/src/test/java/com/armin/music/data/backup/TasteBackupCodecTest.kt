@@ -1,6 +1,10 @@
 package com.armin.music.data.backup
 
+import com.armin.music.data.db.TasteVectorEntity
+import com.armin.music.data.db.TrackEntity
+import com.armin.music.engine.VectorMath
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -87,5 +91,82 @@ class TasteBackupCodecTest {
         val decoded = TasteBackupCodec.decode(legacyJson)
         assertEquals(1, decoded.version)
         assertTrue(decoded.playEvents.isEmpty())
+    }
+
+    @Test
+    fun `backup resolver prefers available played duplicate, tolerates slight duration drift, and guards newer taste vectors`() {
+        val unavailOld = TrackEntity(
+            id = 1L,
+            uri = "content://media/old/1",
+            title = "Aye Dil Mujhe Aisi Jagah",
+            artist = "Shemaroo Filmi Gaane",
+            album = "Music",
+            folder = "Music",
+            durationMs = 208_896L,
+            isAvailable = false,
+            playCount = 9,
+        )
+        val availPlayed = TrackEntity(
+            id = 10L,
+            uri = "content://media/new/10",
+            title = "Aye Dil Mujhe Aisi Jagah",
+            artist = "Shemaroo Filmi Gaane",
+            album = "Music",
+            folder = "Music",
+            durationMs = 208_896L,
+            isAvailable = true,
+            playCount = 5,
+            featureVec = VectorMath.toByteArray(FloatArray(23) { 0.2f }),
+            featureVersion = TrackEntity.FEATURE_VERSION_BLISS,
+        )
+        val availDuplicateZeroPlays = TrackEntity(
+            id = 20L,
+            uri = "content://media/new/20",
+            title = "Aye Dil Mujhe Aisi Jagah",
+            artist = "Shemaroo Filmi Gaane",
+            album = "Music",
+            folder = "Music",
+            durationMs = 208_896L,
+            isAvailable = true,
+            playCount = 0,
+        )
+
+        val index = TasteBackupResolver.indexTracks(listOf(unavailOld, availPlayed, availDuplicateZeroPlays))
+
+        // Unmatched URI resolves to primary available track with higher playCount (#10), NOT unplayed twin (#20)
+        val resolvedExact = index.resolve(
+            uri = "content://other/999",
+            title = "Aye Dil Mujhe Aisi Jagah",
+            artist = "Shemaroo Filmi Gaane",
+            durationMs = 208_896L,
+        )
+        assertEquals(10L, resolvedExact?.id)
+
+        // Fuzzy match tolerates "(Official Video)" tag and ±1.2s muxer duration variance
+        val resolvedFuzzy = index.resolve(
+            uri = "content://other/999",
+            title = "Aye Dil Mujhe Aisi Jagah (Official Video)",
+            artist = "Shemaroo Filmi Gaane",
+            durationMs = 210_000L,
+        )
+        assertEquals(10L, resolvedFuzzy?.id)
+
+        // Guard prevents older or wrong-dimension vectors from overwriting newer v2 vector
+        val existingV2 = TasteVectorEntity(
+            key = "SESSION",
+            vector = VectorMath.toByteArray(FloatArray(23) { 0.2f }),
+            featureVersion = 2,
+            updatedAt = 2_000L,
+        )
+        val olderV2 = TasteVectorBackup("SESSION", featureVersion = 2, updatedAt = 1_000L, vector = List(23) { 0.5f })
+        val newerV2WrongDim = TasteVectorBackup("SESSION", featureVersion = 2, updatedAt = 3_000L, vector = List(32) { 0.5f })
+        val newerV2Valid = TasteVectorBackup("SESSION", featureVersion = 2, updatedAt = 3_000L, vector = List(23) { 0.5f })
+        val downgradeV1 = TasteVectorBackup("SESSION", featureVersion = 1, updatedAt = 5_000L, vector = List(32) { 0.5f })
+
+        val expectedDim = index.expectedDimsByVersion[2]
+        assertFalse(TasteBackupResolver.shouldAcceptVector(olderV2, existingV2, expectedDim))
+        assertFalse(TasteBackupResolver.shouldAcceptVector(newerV2WrongDim, existingV2, expectedDim))
+        assertFalse(TasteBackupResolver.shouldAcceptVector(downgradeV1, existingV2, expectedDim))
+        assertTrue(TasteBackupResolver.shouldAcceptVector(newerV2Valid, existingV2, expectedDim))
     }
 }
